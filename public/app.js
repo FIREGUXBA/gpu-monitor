@@ -743,6 +743,12 @@
     const watch = n?.watch;
     const btn = $('#notifyBtn');
     $('#notifyDot').hidden = !watch;
+    document.body.dataset.watch = watch ? 'on' : 'off';
+    $('#notifyIcon').setAttribute('href', watch ? '#i-radar' : '#i-bell');
+    $('#notifyNavIcon').setAttribute('href', watch ? '#i-radar' : '#i-bell');
+    setText($('#notifyLabel'), watch ? '蹲守中' : '通知');
+    setText($('#notifyWatchLabel'), watch ? '取消蹲守' : '开始蹲守');
+    $('#notifyWatch').setAttribute('aria-pressed', String(Boolean(watch)));
     const label = watch
       ? `蹲守中：${watch.cards} 块 GPU，每块 ≥${watch.minFreeGb} GB`
       : '通知设置';
@@ -1729,7 +1735,6 @@
     nTolerance.value = v.rule.tolerance;
     setNotifyChannel(v.channel || 'spt');
     setText(notifyLast, notifyLastText(v.lastNotify));
-    notifyWatchBtn.textContent = v.watch ? '取消蹲守' : '开始蹲守';
     notifyError.hidden = true;
     syncNotifyButton(v);
   }
@@ -1765,7 +1770,6 @@
       notifyView = v;
       syncNotifyStatus();
       syncNotifyButton(v);
-      notifyWatchBtn.textContent = v.watch ? '取消蹲守' : '开始蹲守';
       setText(notifyLast, notifyLastText(v.lastNotify));
       notifyError.hidden = true;
     }
