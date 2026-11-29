@@ -23,7 +23,7 @@ try {
   await mkdir(join(source, 'public'), { recursive: true });
   for (const file of ['desktop.mjs', 'desktop-lifecycle.mjs', 'windows-updater.mjs', 'migrate.mjs', 'history.mjs', 'notify.mjs', 'server.mjs', 'preload.cjs', 'package.json', 'package-lock.json',
     'public/index.html', 'public/app.css', 'public/app.js', 'public/charts.js',
-    'public/favicon.png', 'public/gpu-monitor.png']) {
+    'public/app-icon.png', 'public/favicon.png', 'public/gpu-monitor.png']) {
     await copyFile(file, join(source, file));
   }
   run('npm', ['ci', '--omit=dev', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund'], source);

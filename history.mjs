@@ -12,6 +12,7 @@ const num = (v) => {
 // queue so a reload cannot overwrite an append that is still in flight.
 export function createHistoryStore({ dataDir, pollMs = 2000, retainMs = 86400000, compactEvery = 1800 }) {
   const history = { step: pollMs, t: [], util: [], mem: [], temp: [], taskMem: [] };
+  let stepMs = pollMs;
   let file = join(dataDir, 'history.jsonl');
   let appendCount = 0;
   let queue = Promise.resolve();
@@ -25,7 +26,7 @@ export function createHistoryStore({ dataDir, pollMs = 2000, retainMs = 86400000
 
   function clear() {
     for (const key of ['t', ...METRICS, 'taskMem']) history[key].length = 0;
-    history.step = pollMs;
+    history.step = stepMs;
   }
 
   function append(row) {
@@ -115,12 +116,12 @@ export function createHistoryStore({ dataDir, pollMs = 2000, retainMs = 86400000
 
   function window(from, to) {
     const start = history.t.findIndex((time) => time >= from);
-    if (start < 0 || history.t[start] > to) return { step: pollMs, t: [], util: [], mem: [], temp: [], taskMem: [] };
+    if (start < 0 || history.t[start] > to) return { step: stepMs, t: [], util: [], mem: [], temp: [], taskMem: [] };
     let end = start;
     while (end < history.t.length && history.t[end] <= to) end++;
 
-    if (to - from <= 1100 * pollMs) {
-      const result = { step: pollMs, t: history.t.slice(start, end) };
+    if (to - from <= 1100 * stepMs) {
+      const result = { step: stepMs, t: history.t.slice(start, end) };
       for (const metric of METRICS) result[metric] = history[metric].map((values) => values.slice(start, end));
       result.taskMem = history.taskMem.map((values) => values.slice(start, end));
       return result;
@@ -168,6 +169,10 @@ export function createHistoryStore({ dataDir, pollMs = 2000, retainMs = 86400000
     trim,
     use,
     persist,
+    setPollMs(ms) {
+      stepMs = ms;
+      history.step = ms;
+    },
     window,
     get file() {
       return file;

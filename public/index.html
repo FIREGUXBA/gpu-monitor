@@ -17,11 +17,18 @@
       }
     }
     try {
+      html.dataset.rail = localStorage.getItem('gpu-rail') === 'collapsed' ? 'collapsed' : 'expanded';
+    } catch {
+      html.dataset.rail = 'expanded';
+    }
+    try {
       const saved = localStorage.getItem('gpu-theme');
-      const theme = saved === 'light' || saved === 'dark'
-        ? saved
-        : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      const pref = saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'system';
+      const theme = pref === 'system'
+        ? matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+        : pref;
       html.dataset.theme = theme;
+      html.dataset.themePref = pref;
       if (window.desktop?.titleBarColor) {
         window.desktop.titleBarColor(theme === 'light' ? '#f4f4f5' : '#171719', theme === 'light' ? '#55575d' : '#b4b4b4');
       }
@@ -76,20 +83,37 @@
   <symbol id="i-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
     <path d="M9.5 3.5H3.5V9.5M14.5 20.5h6v-6" stroke-linecap="round" stroke-linejoin="round"/>
   </symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+    <path d="m13.5 6-6 6 6 6" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+    <circle cx="12" cy="12" r="3"/>
+    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+    <path d="M4 7h9M19 7h1M4 17h1M11 17h9" stroke-linecap="round"/>
+    <circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/>
+  </symbol>
+  <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+    <circle cx="12" cy="12" r="9"/><path d="M12 10.5V17M12 7.2v.3" stroke-linecap="round"/>
+  </symbol>
 </svg>
 
 <div class="window-bar"><span id="windowTitle">GPU 监控</span></div>
 <div class="app">
-  <aside class="rail">
-    <a class="mark" href="#/" title="GPU 监控" aria-label="GPU 监控，转到总览">
-      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-        <g stroke="var(--accent)" stroke-width="1.7" stroke-linecap="round">
-          <path d="M9 2.4V5M15 2.4V5M9 19v2.6M15 19v2.6M2.4 9H5M2.4 15H5M19 9h2.6M19 15h2.6"/>
-        </g>
-        <rect x="5" y="5" width="14" height="14" rx="3.2" fill="var(--accent)"/>
-        <rect x="9.4" y="9.4" width="5.2" height="5.2" rx="1.4" fill="var(--ground)"/>
-      </svg>
-    </a>
+  <aside class="rail" id="appRail" aria-label="侧栏">
+    <div class="rail-drag" aria-hidden="true"></div>
+    <div class="rail-head">
+      <div class="rail-brand">
+        <span class="mark" aria-hidden="true">
+          <img src="/app-icon.png" alt="" width="30" height="30">
+        </span>
+        <span class="rail-brand-name">GPU Monitor</span>
+      </div>
+      <button id="railToggle" class="rail-toggle" type="button" aria-controls="appRail" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏">
+        <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+      </button>
+    </div>
     <nav class="rail-nav" aria-label="主导航">
       <a class="rail-link" href="#/" data-nav="overview" aria-label="总览" title="总览">
         <svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>
@@ -106,13 +130,9 @@
         <span class="rail-label">通知</span>
         <span class="rail-dot" id="notifyDot" hidden></span>
       </button>
-      <button id="connectBtn" class="rail-link rail-btn" type="button" aria-haspopup="dialog" aria-label="登录 SSH" title="登录 SSH">
-        <svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>
-        <span class="rail-label">登录</span>
-      </button>
-      <button id="theme" class="rail-link rail-btn" type="button" aria-label="切换到浅色模式" title="切换到浅色模式">
-        <svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg>
-        <span class="rail-label" id="themeLabel">浅色</span>
+      <button id="settingsBtn" class="rail-link rail-btn" type="button" aria-haspopup="dialog" aria-label="设置" title="设置">
+        <svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg>
+        <span class="rail-label">设置</span>
       </button>
       <button id="pause" class="rail-link rail-btn" type="button" aria-pressed="false" aria-label="暂停刷新" title="暂停刷新">
         <svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg>
@@ -278,8 +298,7 @@
     <div id="view-tasks" class="view" hidden>
       <header class="title-row">
         <div class="title-main">
-          <h1>任务</h1>
-          <p class="finding" id="tasksFinding">正在连接…</p>
+          <h1 id="tasksFinding">正在连接…</h1>
         </div>
         <div class="stamp-box">
           <span class="live"><span class="dot" aria-hidden="true"></span><span id="stamp2">正在连接…</span></span>
@@ -301,113 +320,256 @@
   </main>
 </div>
 
-<dialog id="connectDialog" class="modal" aria-labelledby="connectTitle">
-  <form class="modal-card" id="connectForm">
-    <header class="modal-head">
-      <div>
-        <h2 id="connectTitle">登录 SSH</h2>
-        <p class="modal-sub" id="connectStatus"></p>
+<dialog id="settingsDialog" class="settings-dialog" aria-label="设置">
+  <div class="settings-shell">
+    <div class="settings-drag" aria-hidden="true"></div>
+    <div class="settings-body">
+      <div class="settings-sidebar" id="settingsSidebar">
+        <div class="rail-head">
+          <div class="rail-brand">
+            <span class="mark" aria-hidden="true">
+              <img src="/app-icon.png" alt="" width="30" height="30">
+            </span>
+            <span class="rail-brand-name">GPU Monitor</span>
+          </div>
+          <button id="settingsRailToggle" class="rail-toggle" type="button" aria-controls="settingsSidebar" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏">
+            <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </button>
+        </div>
+        <button type="button" class="settings-back" id="settingsBack" aria-label="返回监控">
+          <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+          <span>返回</span>
+        </button>
+        <nav class="settings-nav" id="settingsNav" aria-label="设置分区">
+          <button type="button" class="settings-nav-item" data-section="general" aria-current="page">
+            <svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><span>通用</span>
+          </button>
+          <button type="button" class="settings-nav-item" data-section="appearance">
+            <svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg><span>外观</span>
+          </button>
+          <button type="button" class="settings-nav-item" data-section="ssh">
+            <svg class="icon" aria-hidden="true"><use href="#i-key"/></svg><span>SSH 连接</span>
+          </button>
+          <button type="button" class="settings-nav-item" data-section="notify">
+            <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg><span>蹲守通知</span>
+          </button>
+          <button type="button" class="settings-nav-item" data-section="update">
+            <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>版本更新</span>
+          </button>
+        </nav>
       </div>
-      <button type="button" class="icon-btn" id="connectClose" aria-label="关闭登录弹窗" title="关闭">
-        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
-      </button>
-    </header>
-    <div class="mode-tabs" role="group" aria-label="登录方式">
-      <button type="button" data-mode="key" aria-pressed="true">SSH 配置</button>
-      <button type="button" data-mode="password" aria-pressed="false">账号密码</button>
-    </div>
-    <div class="field-grid" id="keyFields">
-      <label class="wide">选择 SSH 主机
-        <select id="cAlias" name="alias">
-          <option value="">正在读取 ~/.ssh/config…</option>
-        </select>
-      </label>
-    </div>
-    <div class="field-grid" id="passFields" hidden>
-      <label>主机 / IP
-        <input id="cHost" name="host" autocomplete="off" spellcheck="false" placeholder="10.0.0.2 或 hostname">
-      </label>
-      <label>端口
-        <input id="cPort" name="port" type="number" inputmode="numeric" min="1" max="65535" value="22">
-      </label>
-      <label class="wide">用户名
-        <input id="cUser" name="user" autocomplete="username" spellcheck="false">
-      </label>
-      <label class="wide">密码
-        <input id="cPass" name="password" type="password" autocomplete="current-password">
-      </label>
-    </div>
-    <p class="modal-note" id="modeNote"></p>
-    <p class="modal-error" id="connectError" role="alert" hidden></p>
-    <label class="trust-row" id="trustRow" hidden>
-      <input type="checkbox" id="trustFp"> 信任新的主机指纹并继续
-    </label>
-    <footer class="modal-actions">
-      <button type="button" class="ghost-btn" id="connectClear" hidden>清除登录</button>
-      <button type="submit" class="primary-btn" id="connectSubmit">连接并监控</button>
-    </footer>
-  </form>
-</dialog>
 
-<!-- 通知 -->
-<dialog id="notifyDialog" class="modal" aria-labelledby="notifyTitle">
-  <form class="modal-card" id="notifyForm">
-    <header class="modal-head">
-      <div>
-        <h2 id="notifyTitle">微信通知</h2>
-        <p class="modal-sub">当前服务器上凑够 GPU 余量时推一条微信，然后本次蹲守结束。</p>
+      <div class="settings-content" id="settingsContent">
+        <p class="settings-saved" id="settingsSaved" role="status" hidden>已保存</p>
+        <section class="settings-panel" id="panel-general" data-panel="general" aria-labelledby="generalTitle">
+          <header class="settings-section-head">
+            <h2 id="generalTitle">通用</h2>
+          </header>
+          <div class="settings-group">
+            <div class="setting-row">
+              <div class="setting-copy">
+                <h3>刷新频率</h3>
+                <p>每轮从服务器读取一次 GPU 状态。<span id="pollNote">当前生效：2 秒</span></p>
+              </div>
+              <select id="setPoll" aria-label="刷新频率">
+                <option value="1000">1 秒</option>
+                <option value="2000">2 秒</option>
+                <option value="5000">5 秒</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-copy">
+                <h3>开机自启</h3>
+                <p>登录系统后静默驻留托盘并开始采样，不弹出窗口。</p>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="setAutostart" aria-label="开机自启">
+                <span class="switch-ui" aria-hidden="true"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-copy">
+                <h3>关闭窗口时</h3>
+                <p>macOS 的红点与 Windows 的关闭按钮共用这一项。</p>
+              </div>
+              <select id="setCloseBehavior" aria-label="关闭窗口时">
+                <option value="tray">隐藏到托盘</option>
+                <option value="quit">退出应用</option>
+              </select>
+            </div>
+          </div>
+          <p class="modal-note" id="generalNote">开机自启与关闭窗口行为需要在打包版中修改。</p>
+          <p class="modal-error" id="generalError" role="alert" hidden></p>
+          <footer class="settings-actions">
+            <button type="button" class="secondary-btn" id="generalReset">恢复默认</button>
+          </footer>
+        </section>
+
+        <section class="settings-panel" id="panel-appearance" data-panel="appearance" aria-labelledby="appearanceTitle" hidden>
+          <header class="settings-section-head">
+            <h2 id="appearanceTitle">外观</h2>
+          </header>
+          <div class="settings-group">
+            <div class="setting-row">
+              <div class="setting-copy">
+                <h3>主题</h3>
+                <p>跟随系统时，系统切换深浅色会自动同步。</p>
+              </div>
+              <div class="mode-tabs" role="group" aria-label="主题" id="themeOptions">
+                <button type="button" data-theme-choice="system">跟随系统</button>
+                <button type="button" data-theme-choice="light">浅色</button>
+                <button type="button" data-theme-choice="dark">深色</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-copy">
+                <h3>收起侧栏</h3>
+                <p>与侧栏顶部的收起按钮同步，下次启动保持。</p>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="setRailCollapsed" aria-label="收起侧栏">
+                <span class="switch-ui" aria-hidden="true"></span>
+              </label>
+            </div>
+          </div>
+          <footer class="settings-actions">
+            <button type="button" class="secondary-btn" id="appearanceReset">恢复默认</button>
+          </footer>
+        </section>
+
+        <section class="settings-panel" id="sshSection" data-panel="ssh" aria-labelledby="sshTitle" hidden>
+          <header class="settings-section-head">
+            <h2 id="sshTitle">SSH 连接</h2>
+          </header>
+          <form id="connectForm" class="settings-form">
+            <p id="connectStatus" class="settings-status"></p>
+            <div class="mode-tabs" role="group" aria-label="登录方式">
+              <button type="button" data-mode="key" aria-pressed="true">SSH 配置</button>
+              <button type="button" data-mode="password" aria-pressed="false">账号密码</button>
+            </div>
+            <div class="field-grid" id="keyFields">
+              <label class="wide">选择 SSH 主机
+                <select id="cAlias" name="alias">
+                  <option value="">正在读取 ~/.ssh/config…</option>
+                </select>
+              </label>
+            </div>
+            <div class="field-grid" id="passFields" hidden>
+              <label>主机 / IP
+                <input id="cHost" name="host" autocomplete="off" spellcheck="false" placeholder="10.0.0.2 或 hostname">
+              </label>
+              <label>端口
+                <input id="cPort" name="port" type="number" inputmode="numeric" min="1" max="65535" value="22">
+              </label>
+              <label class="wide">用户名
+                <input id="cUser" name="user" autocomplete="username" spellcheck="false">
+              </label>
+              <label class="wide">密码
+                <input id="cPass" name="password" type="password" autocomplete="current-password">
+              </label>
+            </div>
+            <p class="modal-note" id="modeNote"></p>
+            <p class="modal-error" id="connectError" role="alert" hidden></p>
+            <label class="trust-row" id="trustRow" hidden>
+              <input type="checkbox" id="trustFp"> 信任新的主机指纹并继续
+            </label>
+            <footer class="settings-actions">
+              <button type="button" class="ghost-btn" id="connectClear" hidden>清除登录</button>
+              <button type="submit" class="primary-btn" id="connectSubmit">连接并监控</button>
+            </footer>
+          </form>
+        </section>
+
+        <section class="settings-panel" id="panel-notify" data-panel="notify" aria-labelledby="notifyTitle" hidden>
+          <header class="settings-section-head">
+            <h2 id="notifyTitle">蹲守通知</h2>
+          </header>
+          <form id="notifyForm" class="settings-form">
+            <p class="settings-status" id="notifyStatus" role="status"></p>
+            <div class="mode-tabs" role="group" aria-label="通知通道">
+              <button type="button" data-channel="spt" aria-pressed="true">WxPusher</button>
+              <button type="button" data-channel="serverchan" aria-pressed="false">Server酱</button>
+            </div>
+            <div class="field-grid" id="notifySptFields">
+              <label class="wide">WxPusher SPT
+                <input id="nSpt" type="password" autocomplete="off" spellcheck="false" placeholder="SPT_…">
+              </label>
+              <p class="modal-note wide">扫码获取 SPT：<a class="external-link" href="https://wxpusher.zjiecode.com/docs/#/?id=spt" target="_blank" rel="noreferrer">WxPusher<svg class="link-arrow" aria-hidden="true"><use href="#i-external"/></svg></a> · 需要单独下载软件</p>
+            </div>
+            <div class="field-grid" id="notifyScFields" hidden>
+              <label class="wide">Server酱 SendKey
+                <input id="nSck" type="password" autocomplete="off" spellcheck="false" placeholder="SCT…">
+              </label>
+              <p class="modal-note wide"><a class="external-link" href="https://sct.ftqq.com/sendkey" target="_blank" rel="noreferrer">获取 SendKey<svg class="link-arrow" aria-hidden="true"><use href="#i-external"/></svg></a> · 直接推送到微信，不用装 app</p>
+            </div>
+            <div class="field-grid">
+              <label>需要几块 GPU
+                <input id="nCards" type="number" inputmode="numeric" min="1" max="32" step="1" value="1">
+              </label>
+              <label>每块可用显存 GB
+                <input id="nFree" type="number" inputmode="decimal" min="0" max="1024" step="1" value="0">
+              </label>
+            </div>
+            <details class="notify-advanced">
+              <summary>高级</summary>
+              <div class="field-grid">
+                <label>利用率上限 %
+                  <input id="nUtil" type="number" min="0" max="100" step="1" value="10">
+                </label>
+                <label>时间窗 秒
+                  <input id="nWindow" type="number" min="60" max="1800" step="30" value="300">
+                </label>
+                <label>容差
+                  <input id="nTolerance" type="number" min="0" max="0.5" step="0.05" value="0.1">
+                </label>
+              </div>
+              <p class="modal-note">只按利用率判断时显存阈值填 0；蹲模型的余量时请填真实需求值。</p>
+            </details>
+            <p class="modal-error" id="notifyError" role="alert" hidden></p>
+            <p class="settings-status" id="notifyLast"></p>
+            <footer class="settings-actions">
+              <button type="button" class="link-btn" id="notifyTest">发送测试</button>
+              <button type="button" class="primary-btn" id="notifyWatch">开始蹲守</button>
+            </footer>
+          </form>
+        </section>
+
+        <section class="settings-panel" id="panel-update" data-panel="update" aria-labelledby="updateTitle" hidden>
+          <header class="settings-section-head">
+            <h2 id="updateTitle">版本更新</h2>
+          </header>
+          <div class="version-block">
+            <div class="version-line">
+              <span class="version-number" id="updateVersion">v—</span>
+              <span class="version-badge" id="updateBadge" hidden>开发版</span>
+            </div>
+            <p id="updatePlatform"></p>
+          </div>
+          <div class="settings-group">
+            <div class="setting-row">
+              <div class="setting-copy">
+                <h3>启动时自动检查更新</h3>
+                <p>关闭后下次启动不再自动检查；手动检查不受影响。</p>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="setAutoUpdate" aria-label="启动时自动检查更新">
+                <span class="switch-ui" aria-hidden="true"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-copy">
+                <h3>手动检查</h3>
+                <p>发现新版本时会询问是否下载并安装。</p>
+              </div>
+              <button type="button" class="secondary-btn" id="updateCheck">检查更新</button>
+            </div>
+          </div>
+          <p class="modal-note" id="updateNote"></p>
+          <p class="modal-error" id="updateError" role="alert" hidden></p>
+        </section>
       </div>
-      <button type="button" class="icon-btn" id="notifyClose" aria-label="关闭通知设置" title="关闭">
-        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
-      </button>
-    </header>
-    <p class="modal-note" id="notifyStatus" role="status"></p>
-    <div class="mode-tabs" role="group" aria-label="通知通道">
-      <button type="button" data-channel="spt" aria-pressed="true">WxPusher</button>
-      <button type="button" data-channel="serverchan" aria-pressed="false">Server酱</button>
     </div>
-    <div class="field-grid" id="notifySptFields">
-      <label class="wide">WxPusher SPT
-        <input id="nSpt" type="password" autocomplete="off" spellcheck="false" placeholder="SPT_…">
-      </label>
-      <p class="modal-note wide">扫码获取 SPT：<a class="external-link" href="https://wxpusher.zjiecode.com/docs/#/?id=spt" target="_blank" rel="noreferrer">WxPusher<svg class="link-arrow" aria-hidden="true"><use href="#i-external"/></svg></a> · 需要单独下载软件</p>
-    </div>
-    <div class="field-grid" id="notifyScFields" hidden>
-      <label class="wide">Server酱 SendKey
-        <input id="nSck" type="password" autocomplete="off" spellcheck="false" placeholder="SCT…">
-      </label>
-      <p class="modal-note wide"><a class="external-link" href="https://sct.ftqq.com/sendkey" target="_blank" rel="noreferrer">获取 SendKey<svg class="link-arrow" aria-hidden="true"><use href="#i-external"/></svg></a> · 直接推送到微信，不用装 app</p>
-    </div>
-    <div class="field-grid">
-      <label>需要几块 GPU
-        <input id="nCards" type="number" inputmode="numeric" min="1" max="32" step="1" value="1">
-      </label>
-      <label>每块可用显存 GB
-        <input id="nFree" type="number" inputmode="decimal" min="0" max="1024" step="1" value="0">
-      </label>
-    </div>
-    <details class="notify-advanced">
-      <summary>高级</summary>
-      <div class="field-grid">
-        <label>利用率上限 %
-          <input id="nUtil" type="number" min="0" max="100" step="1" value="10">
-        </label>
-        <label>时间窗 秒
-          <input id="nWindow" type="number" min="60" max="1800" step="30" value="300">
-        </label>
-        <label>容差
-          <input id="nTolerance" type="number" min="0" max="0.5" step="0.05" value="0.1">
-        </label>
-      </div>
-      <p class="modal-note">只按利用率判断时显存阈值填 0；蹲模型的余量时请填真实需求值。</p>
-    </details>
-    <p class="modal-error" id="notifyError" role="alert" hidden></p>
-    <p class="modal-note" id="notifyLast"></p>
-    <footer class="modal-actions">
-      <button type="button" class="link-btn" id="notifyTest">发送测试</button>
-      <button type="button" class="primary-btn" id="notifyWatch">开始蹲守</button>
-    </footer>
-  </form>
+  </div>
 </dialog>
 
 <script src="/charts.js"></script>

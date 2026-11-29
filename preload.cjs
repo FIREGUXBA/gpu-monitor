@@ -1,7 +1,15 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-// 渲染层只需要一个能力：Windows 自定义标题栏换主题时同步系统按钮的颜色。
-// 其余平台/外壳差异都由 URL 上的 ?shell= 参数决定，不额外暴露 Node 能力。
+// 渲染层只暴露窗口与设置相关的最小能力，其余平台差异由 URL 上的 ?shell= 参数决定。
 contextBridge.exposeInMainWorld('desktop', {
   titleBarColor: (color, symbolColor) => ipcRenderer.send('shell:titlebar', { color, symbolColor }),
+  appInfo: () => ipcRenderer.invoke('app:info'),
+  setPref: (key, value) => ipcRenderer.invoke('app:set-pref', { key, value }),
+  setAutoStart: (enabled) => ipcRenderer.invoke('app:set-login', enabled),
+  checkForUpdates: () => ipcRenderer.invoke('app:check-updates'),
+  onOpenSettings: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('shell:open-settings', listener);
+    return () => ipcRenderer.removeListener('shell:open-settings', listener);
+  },
 });

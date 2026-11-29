@@ -22,12 +22,15 @@ const IS_WIN = process.platform === 'win32';
 const DATA_DIR = process.env.GPU_MONITOR_DATA_DIR ? resolve(process.env.GPU_MONITOR_DATA_DIR) : join(ROOT, 'data');
 const HISTORY_DEFAULT = join(DATA_DIR, 'history.jsonl');
 const CONN_FILE = join(DATA_DIR, 'connection.json');
+const SETTINGS_FILE = join(DATA_DIR, 'settings.json');
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '127.0.0.1';
 const SSH_HOST = process.env.SSH_HOST || '';
 const SSH_COMMAND = IS_WIN ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'OpenSSH', 'ssh.exe') : 'ssh';
-const POLL_MS = 2000;
-const RAW_HISTORY_MS = 1100 * POLL_MS;
+const DEFAULT_POLL_MS = 2000;
+const POLL_OPTIONS = [1000, 2000, 5000];
+let pollMs = DEFAULT_POLL_MS;
+const rawHistoryMs = () => 1100 * pollMs;
 const RETAIN_MS = 24 * 3600 * 1000;
 const COMPACT_EVERY = 1800;
 const REMOTE_TIMEOUT = 9000;
@@ -90,15 +93,16 @@ let cudaPending = false;
 let stopping = false;
 let pollTimer;
 let sampling;
+let sampleBusy = false;
 let cudaTask;
 let connectionChange;
 const historyStore = createHistoryStore({
   dataDir: DATA_DIR,
-  pollMs: POLL_MS,
+  pollMs,
   retainMs: RETAIN_MS,
   compactEvery: COMPACT_EVERY,
 });
-const notifier = createNotifier({ dataDir: DATA_DIR, pollMs: POLL_MS });
+const notifier = createNotifier({ dataDir: DATA_DIR, pollMs });
 
 const keyTarget = () => (active.mode === 'key' && active.host) || SSH_HOST || null;
 
@@ -593,7 +597,7 @@ function errorSnapshot() {
     cuda: cudaVersion,
     uptime: null,
     sampledAt: null,
-    pollMs: POLL_MS,
+    pollMs,
     gpus: [],
     tasks: [],
     users: [],
@@ -685,7 +689,7 @@ async function sample(gen) {
     cuda: cudaVersion,
     uptime,
     sampledAt: now,
-    pollMs: POLL_MS,
+    pollMs,
     gpus,
     tasks,
     users,
@@ -702,30 +706,35 @@ function schedulePoll(delay) {
 }
 
 async function loop() {
-  if (switching) {
-    schedulePoll(250);
-    return;
-  }
-  if (!currentTarget()) {
-    // 没有默认服务器：等用户在界面里选一台，不反复试连
-    snapshot = null;
-    lastError = null;
-    notifier.markUnknown();
-    schedulePoll(1000);
-    return;
-  }
-  const started = Date.now();
-  const gen = generation;
+  sampleBusy = true;
   try {
-    await sample(gen);
-  } catch (err) {
-    if (gen === generation) {
-      lastError = String(err && err.message ? err.message : err).split('\n')[0].slice(0, 200);
-      notifier.markUnknown();
-      if (!snapshot) snapshot = errorSnapshot();
+    if (switching) {
+      schedulePoll(250);
+      return;
     }
+    if (!currentTarget()) {
+      // 没有默认服务器：等用户在界面里选一台，不反复试连
+      snapshot = null;
+      lastError = null;
+      notifier.markUnknown();
+      schedulePoll(1000);
+      return;
+    }
+    const started = Date.now();
+    const gen = generation;
+    try {
+      await sample(gen);
+    } catch (err) {
+      if (gen === generation) {
+        lastError = String(err && err.message ? err.message : err).split('\n')[0].slice(0, 200);
+        notifier.markUnknown();
+        if (!snapshot) snapshot = errorSnapshot();
+      }
+    }
+    schedulePoll(Math.max(250, pollMs - (Date.now() - started)));
+  } finally {
+    sampleBusy = false;
   }
-  schedulePoll(Math.max(250, POLL_MS - (Date.now() - started)));
 }
 
 /* ---------- 登录 / 清除 ---------- */
@@ -888,9 +897,37 @@ async function logout() {
   }
 }
 
+/* ---------- 运行时设置 ---------- */
+
+function applyPollMs(ms) {
+  pollMs = ms;
+  historyStore.setPollMs(ms);
+  notifier.setPollMs(ms);
+}
+
+async function loadSettings() {
+  try {
+    const raw = JSON.parse(await readFile(SETTINGS_FILE, 'utf8'));
+    if (POLL_OPTIONS.includes(raw?.pollMs)) pollMs = raw.pollMs;
+  } catch {}
+}
+
+async function saveSettings(ms) {
+  await mkdir(DATA_DIR, { recursive: true });
+  const tmp = `${SETTINGS_FILE}.tmp`;
+  try {
+    await writeFile(tmp, JSON.stringify({ pollMs: ms }, null, 2) + '\n', { mode: 0o600 });
+    await rename(tmp, SETTINGS_FILE);
+  } finally {
+    await unlink(tmp).catch(() => {});
+  }
+}
+
 /* ---------- 生命周期与共用请求处理 ---------- */
 
 export async function startMonitor() {
+  await loadSettings();
+  applyPollMs(pollMs);
   await loadConnection();
   await historyStore.use(historyFile);
   await notifier.load();
@@ -945,7 +982,7 @@ export async function handleRequest(req) {
   if (url.pathname === '/api/state') {
     const now = Date.now();
     const params = url.searchParams;
-    const span = params.has('minutes') ? Number(params.get('minutes')) * 60000 : RAW_HISTORY_MS;
+    const span = params.has('minutes') ? Number(params.get('minutes')) * 60000 : rawHistoryMs();
     const to = params.has('to') ? Number(params.get('to')) : now;
     const from = params.has('from') ? Number(params.get('from')) : to - span;
     if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) {
@@ -974,7 +1011,7 @@ export async function handleRequest(req) {
           users: [],
           history: selectedHistory,
           error: configured ? '正在采样…' : null,
-          pollMs: POLL_MS,
+          pollMs,
           configured,
           mode: active.mode,
           saved: savedConfig,
@@ -982,6 +1019,37 @@ export async function handleRequest(req) {
           notify: notifier.state(),
         };
     return sendJson(snapshot ? 200 : 503, body);
+  }
+
+  if (url.pathname === '/api/settings') {
+    if (req.method === 'GET') {
+      return sendJson(200, { pollMs });
+    }
+    if (req.method === 'PUT') {
+      if (!/^application\/json\b/.test(req.headers.get('content-type') || '')) {
+        return sendJson(415, { error: '请使用 application/json' });
+      }
+      try {
+        const input = await readJson(req);
+        const next = Number(input?.pollMs);
+        if (!POLL_OPTIONS.includes(next)) {
+          return sendJson(400, { error: '刷新频率只能是 1、2 或 5 秒' });
+        }
+        if (next !== pollMs) {
+          await saveSettings(next);
+          applyPollMs(next);
+          // 空闲时立即按新间隔开始下一轮；正在采样则让当前循环用新值排下一次
+          if (!sampleBusy && !stopping) {
+            clearTimeout(pollTimer);
+            schedulePoll(0);
+          }
+        }
+        return sendJson(200, { pollMs });
+      } catch (err) {
+        return sendJson(err.status || 500, { error: String(err.message || err) });
+      }
+    }
+    return sendJson(405, { error: 'method not allowed' });
   }
 
   if (url.pathname === '/api/ssh-hosts') {
@@ -1117,6 +1185,6 @@ if (!DESKTOP && process.argv[1] && resolve(process.argv[1]) === fileURLToPath(im
   });
   server.listen(PORT, HOST, () => {
     console.log(`GPU 监控（${targetLabel()}）: http://${HOST}:${PORT}`);
-    if (!currentTarget()) console.log('尚未选择服务器，请在页面左下角「登录」中选择一台。');
+    if (!currentTarget()) console.log('尚未选择服务器，请在页面侧栏「设置」的 SSH 连接中选择一台。');
   });
 }

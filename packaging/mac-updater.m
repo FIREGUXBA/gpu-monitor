@@ -7,6 +7,14 @@ static SPUStandardUpdaterController *controller;
 static napi_value Start(napi_env env, napi_callback_info info) {
     if (controller != nil) return NULL;
 
+    BOOL autoCheck = YES;
+    size_t argc = 1;
+    napi_value args[1];
+    if (napi_get_cb_info(env, info, &argc, args, NULL, NULL) == napi_ok && argc >= 1) {
+        bool value = true;
+        if (napi_get_value_bool(env, args[0], &value) == napi_ok) autoCheck = value ? YES : NO;
+    }
+
     SPUStandardUpdaterController *candidate = [[SPUStandardUpdaterController alloc]
         initWithStartingUpdater:NO updaterDelegate:nil userDriverDelegate:nil];
     NSError *error = nil;
@@ -16,7 +24,8 @@ static napi_value Start(napi_env env, napi_callback_info info) {
     }
 
     controller = candidate;
-    if (controller.updater.automaticallyChecksForUpdates) {
+    controller.updater.automaticallyChecksForUpdates = autoCheck;
+    if (autoCheck) {
         [controller.updater checkForUpdatesInBackground];
     }
     return NULL;

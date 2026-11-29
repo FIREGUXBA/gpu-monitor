@@ -16,6 +16,8 @@ const origin = 'gpu-monitor://panel';
 app.setName('GPU Monitor');
 
 const WINDOW_STATE = join(dataDir, 'window-state.json');
+const PREFS_FILE = join(dataDir, 'prefs.json');
+const DEFAULT_PREFS = { autoCheckUpdates: true, closeToTray: true };
 const DEFAULT_BOUNDS = { width: 900, height: 600 };
 const TITLEBAR_HEIGHT = 32;
 
@@ -44,13 +46,37 @@ function saveWindowState(target) {
   }
 }
 
-function startUpdater() {
+function readPrefs() {
+  try {
+    const saved = JSON.parse(readFileSync(PREFS_FILE, 'utf8'));
+    return {
+      autoCheckUpdates: saved?.autoCheckUpdates !== false,
+      closeToTray: saved?.closeToTray !== false,
+    };
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
+}
+
+const prefs = readPrefs();
+
+function savePrefs(next) {
+  Object.assign(prefs, next);
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(PREFS_FILE, JSON.stringify(prefs, null, 2) + '\n', { mode: 0o600 });
+  } catch (error) {
+    console.error('GPU Monitor 保存偏好失败:', error);
+  }
+}
+
+function startUpdater(autoCheck) {
   if (!mac || !app.isPackaged) return;
   const addon = join(process.resourcesPath, '..', 'Frameworks', 'mac-updater.node');
   if (!existsSync(addon)) return;
   try {
     const updater = createRequire(import.meta.url)(addon);
-    updater.start();
+    updater.start(autoCheck);
     return () => {
       app.focus({ steal: true });
       updater.checkForUpdates();
@@ -93,6 +119,7 @@ if (!app.requestSingleInstanceLock()) {
   let loaded = false;
   let tray;
   let stopMonitor;
+  let checkForUpdates;
   let startup;
   const shutdown = createShutdown({
     startup: () => startup,
@@ -111,7 +138,9 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('second-instance', showPanel);
   app.on('activate', showPanel);
-  app.on('window-all-closed', () => {});
+  app.on('window-all-closed', () => {
+    if (!prefs.closeToTray) app.quit();
+  });
   app.on('before-quit', (event) => {
     if (shutdown.done) return;
     event.preventDefault();
@@ -120,6 +149,9 @@ if (!app.requestSingleInstanceLock()) {
 
   startup = (async () => {
     await app.whenReady();
+    // 登录项启动时只驻留托盘：Windows 由 --hidden 参数标记，macOS 由系统记录这次是登录启动
+    const startHidden = process.argv.includes('--hidden')
+      || (mac && app.getLoginItemSettings().wasOpenedAtLogin);
     const appIcon = join(app.getAppPath(), 'public', 'gpu-monitor.png');
     if (mac && !app.isPackaged) {
       const updateDockIcon = () => {
@@ -177,6 +209,59 @@ if (!app.requestSingleInstanceLock()) {
         height: TITLEBAR_HEIGHT,
       });
     });
+
+    const fromPanel = (event) => event.sender === window.webContents;
+    const loginSettings = () => {
+      try {
+        return app.getLoginItemSettings();
+      } catch {
+        return { openAtLogin: false };
+      }
+    };
+
+    ipcMain.handle('app:info', (event) => {
+      if (!fromPanel(event)) throw new Error('forbidden');
+      return {
+        version: app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        packaged: app.isPackaged,
+        canCheckUpdates: Boolean(checkForUpdates),
+        autoCheckUpdates: prefs.autoCheckUpdates,
+        closeToTray: prefs.closeToTray,
+        autoStart: Boolean(loginSettings().openAtLogin),
+      };
+    });
+
+    ipcMain.handle('app:set-pref', (event, input) => {
+      if (!fromPanel(event)) throw new Error('forbidden');
+      if (!['autoCheckUpdates', 'closeToTray'].includes(input?.key) || typeof input?.value !== 'boolean') {
+        throw new Error('未知设置项');
+      }
+      savePrefs({ [input.key]: input.value });
+      return { autoCheckUpdates: prefs.autoCheckUpdates, closeToTray: prefs.closeToTray };
+    });
+
+    ipcMain.handle('app:set-login', (event, enabled) => {
+      if (!fromPanel(event)) throw new Error('forbidden');
+      if (!app.isPackaged) return { ok: false, reason: 'packaged-only' };
+      if (mac) {
+        app.setLoginItemSettings({ openAtLogin: Boolean(enabled), openAsHidden: true });
+      } else {
+        app.setLoginItemSettings({
+          openAtLogin: Boolean(enabled),
+          args: enabled ? ['--hidden'] : [],
+        });
+      }
+      return { ok: true, autoStart: Boolean(loginSettings().openAtLogin) };
+    });
+
+    ipcMain.handle('app:check-updates', (event) => {
+      if (!fromPanel(event)) throw new Error('forbidden');
+      if (!checkForUpdates) return { ok: false, reason: 'unsupported' };
+      checkForUpdates();
+      return { ok: true };
+    });
     let stateTimer;
     const scheduleStateSave = () => {
       clearTimeout(stateTimer);
@@ -196,6 +281,7 @@ if (!app.requestSingleInstanceLock()) {
     window.on('close', (event) => {
       saveWindowState(window);
       if (shutdown.started) return;
+      if (!prefs.closeToTray) return;
       event.preventDefault();
       window.hide();
     });
@@ -203,13 +289,13 @@ if (!app.requestSingleInstanceLock()) {
     await window.loadURL(`${origin}/?shell=${mac ? 'mac' : win ? 'win' : 'other'}`);
     if (shutdown.started) return;
     loaded = true;
-    showPanel();
+    if (!startHidden) showPanel();
 
     if (!app.isPackaged && process.env.GPU_MONITOR_DEV !== '0') {
       window.webContents.openDevTools({ mode: 'detach' });
     }
 
-    let checkForUpdates = startUpdater();
+    checkForUpdates = startUpdater(prefs.autoCheckUpdates);
     if (process.platform === 'win32' && app.isPackaged && existsSync(join(process.resourcesPath, 'app-update.yml'))) {
       const { autoUpdater } = createRequire(import.meta.url)('electron-updater');
       checkForUpdates = startWindowsUpdater(autoUpdater, window, dialog, () => finishQuit(() => {
@@ -218,13 +304,17 @@ if (!app.requestSingleInstanceLock()) {
           app.quit();
         });
         autoUpdater.quitAndInstall(true, true);
-      }));
+      }), prefs.autoCheckUpdates);
     }
     if (mac) {
       // macOS 必须始终有完整菜单：少写 Edit 角色，⌘C/⌘V/⌘A 会直接失效
       Menu.setApplicationMenu(Menu.buildFromTemplate([
         { role: 'appMenu', submenu: [
           { role: 'about' },
+          { label: '设置…', accelerator: 'CommandOrControl+,', click: () => {
+            showPanel();
+            window.webContents.send('shell:open-settings');
+          } },
           ...(checkForUpdates ? [{ label: '检查更新…', click: checkForUpdates }] : []),
           { type: 'separator' },
           { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },

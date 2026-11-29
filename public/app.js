@@ -13,6 +13,7 @@
     route: location.hash.startsWith('#/tasks') ? 'tasks' : 'overview',
     failed: false,
     cards: new Map(),
+    pollMs: 2000,
   };
   // Query state belongs to the refresh loop, not to a CSS dataset on the toolbar.
   let queryStatus = null;
@@ -101,7 +102,7 @@
         note.className = 'grid-empty';
         if (kind === 'unconfigured') {
           note.innerHTML = '<p>尚未选择服务器。</p><button type="button" class="primary-btn" data-connect>登录 SSH</button>';
-          note.querySelector('[data-connect]').addEventListener('click', openConnect);
+          note.querySelector('[data-connect]').addEventListener('click', () => openSettings('ssh'));
         } else if (kind === 'sampling') {
           note.innerHTML = '<p role="status">正在采样…</p>';
         } else {
@@ -731,21 +732,11 @@
 
   function syncTitle() {
     const label = state.data?.host || state.data?.target;
-    const title = state.route === 'tasks' ? '任务 · GPU 监控' : label ? `GPU 监控 · ${label}` : 'GPU 监控';
+    const title = document.documentElement.dataset.settings === 'open'
+      ? '设置 · GPU Monitor'
+      : state.route === 'tasks' ? '任务 · GPU 监控' : label ? `GPU 监控 · ${label}` : 'GPU 监控';
     document.title = title;
     setText($('#windowTitle'), title);
-  }
-
-  function syncConnectButton() {
-    const c = state.data?.connection;
-    const btn = $('#connectBtn');
-    const label = c?.mode === 'password' && c.host
-      ? `已登录 ${c.user}@${c.host}:${c.port}，点击切换`
-      : c?.mode === 'key' && c.host
-        ? `免密连接 ${c.host}，点击切换`
-        : '登录 SSH';
-    btn.title = label;
-    btn.setAttribute('aria-label', label);
   }
 
   function syncNotifyButton(n) {
@@ -798,7 +789,6 @@
     ensureCards(data.gpus);
     renderStamp();
     syncTitle();
-    syncConnectButton();
     syncNotifyButton(data.notify);
     const overview = state.route === 'overview';
     if (overview) {
@@ -826,6 +816,7 @@
   let timer = null;
   let prompted = false;
   let latestRequest = 0;
+  let loopBusy = false;
   async function fetchState(historyOnly = false) {
     const request = ++latestRequest;
     const range = state.range;
@@ -851,6 +842,7 @@
         return;
       }
       state.data = data;
+      if (Number.isFinite(data.pollMs) && data.pollMs > 0) state.pollMs = data.pollMs;
       const starting = data.error === '正在采样…';
       state.failed = !!data.error && !starting;
       if (starting) $('#notice').hidden = true;
@@ -860,7 +852,7 @@
       if (refreshCharts) finishRangeQuery();
       if (data.configured === false && !prompted) {
         prompted = true;
-        openConnect();
+        if (!settingsDialog.open) openSettings('ssh');
       }
     } catch {
       if (request !== latestRequest) return;
@@ -875,8 +867,20 @@
   }
 
   async function loop() {
-    if (!state.paused && queryStatus !== 'loading') await fetchState();
-    timer = setTimeout(loop, 2000);
+    if (loopBusy) return;
+    loopBusy = true;
+    try {
+      if (!state.paused && queryStatus !== 'loading') await fetchState();
+    } finally {
+      loopBusy = false;
+      timer = setTimeout(loop, state.pollMs);
+    }
+  }
+
+  function restartPolling() {
+    if (state.paused) return;
+    clearTimeout(timer);
+    void loop();
   }
 
   const customRange = $('#customRange');
@@ -1017,29 +1021,34 @@
   function storedTheme() {
     try {
       const v = localStorage.getItem(THEME_KEY);
-      return v === 'light' || v === 'dark' ? v : null;
+      return v === 'system' || v === 'light' || v === 'dark' ? v : null;
     } catch {
       return null;
     }
+  }
+
+  function themePreference() {
+    return storedTheme() || 'system';
   }
 
   function systemTheme() {
     return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
   }
 
-  function syncThemeButton() {
-    const light = document.documentElement.dataset.theme === 'light';
-    const btn = $('#theme');
-    btn.querySelector('use').setAttribute('href', light ? '#i-moon' : '#i-sun');
-    setText($('#themeLabel'), light ? '深色' : '浅色');
-    const label = light ? '切换到深色模式' : '切换到浅色模式';
-    btn.setAttribute('aria-label', label);
-    btn.title = label;
+  function syncThemeControls() {
+    const pref = themePreference();
+    $$('#themeOptions [data-theme-choice]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.themeChoice === pref));
+    });
   }
 
-  function applyTheme(theme) {
+  function applyTheme(pref) {
+    const choice = pref === 'light' || pref === 'dark' ? pref : 'system';
+    const theme = choice === 'system' ? systemTheme() : choice;
     document.documentElement.dataset.theme = theme;
-    syncThemeButton();
+    document.documentElement.dataset.themePref = choice;
+    try { localStorage.setItem(THEME_KEY, choice); } catch {}
+    syncThemeControls();
     syncTitleBar();
     // the charts bake their stroke colours at draw time, so a theme flip needs a redraw
     if (state.data) drawSparks(state.data);
@@ -1056,8 +1065,411 @@
     );
   }
 
-  /* ---------- SSH 登录弹窗 ---------- */
-  const connectDialog = $('#connectDialog');
+  /* ---------- 侧栏 ---------- */
+  const railToggle = $('#railToggle');
+  const settingsRailToggle = $('#settingsRailToggle');
+  const railCheckbox = $('#setRailCollapsed');
+  const RAIL_KEY = 'gpu-rail';
+
+  function syncRail(collapsed) {
+    document.documentElement.dataset.rail = collapsed ? 'collapsed' : 'expanded';
+    const label = collapsed ? '展开侧栏' : '收起侧栏';
+    railToggle.setAttribute('aria-expanded', String(!collapsed));
+    railToggle.setAttribute('aria-label', label);
+    railToggle.title = label;
+    if (settingsRailToggle) {
+      settingsRailToggle.setAttribute('aria-expanded', String(!collapsed));
+      settingsRailToggle.setAttribute('aria-label', label);
+      settingsRailToggle.title = label;
+    }
+    if (railCheckbox) railCheckbox.checked = collapsed;
+    // 展开时标签可见，不再弹重复 tooltip；收起后图标只剩形状，才补上名称
+    const back = document.getElementById('settingsBack');
+    if (back) back.title = collapsed ? '返回监控' : '';
+    $$('#settingsNav .settings-nav-item').forEach((btn) => {
+      btn.title = collapsed ? btn.textContent.trim() : '';
+    });
+  }
+
+  function saveRail(collapsed) {
+    syncRail(collapsed);
+    try { localStorage.setItem(RAIL_KEY, collapsed ? 'collapsed' : 'expanded'); } catch {}
+    if (settingsDialog?.open) showSaved();
+  }
+
+  syncRail(document.documentElement.dataset.rail === 'collapsed');
+  railToggle.addEventListener('click', () => {
+    const collapsed = document.documentElement.dataset.rail !== 'collapsed';
+    saveRail(collapsed);
+    live(collapsed ? '已收起侧栏' : '已展开侧栏');
+  });
+  settingsRailToggle?.addEventListener('click', () => {
+    const collapsed = document.documentElement.dataset.rail !== 'collapsed';
+    saveRail(collapsed);
+    live(collapsed ? '已收起侧栏' : '已展开侧栏');
+  });
+  railCheckbox?.addEventListener('change', () => {
+    saveRail(railCheckbox.checked);
+    live(railCheckbox.checked ? '已收起侧栏' : '已展开侧栏');
+  });
+
+  /* ---------- 设置 ---------- */
+  const SETTINGS_KEY = 'gpu-settings-section';
+  const SETTINGS_SECTIONS = ['general', 'appearance', 'ssh', 'notify', 'update'];
+  const settingsDialog = $('#settingsDialog');
+  const settingsContent = $('#settingsContent');
+  const settingsNav = $('#settingsNav');
+  const settingsNavItems = $$('.settings-nav-item');
+  const settingsPanels = $$('#settingsContent .settings-panel');
+  const settingsBack = $('#settingsBack');
+  const setPoll = $('#setPoll');
+  const pollNote = $('#pollNote');
+  const setAutostart = $('#setAutostart');
+  const setCloseBehavior = $('#setCloseBehavior');
+  const generalNote = $('#generalNote');
+  const generalError = $('#generalError');
+  const generalReset = $('#generalReset');
+  const appearanceReset = $('#appearanceReset');
+  const themeOptions = $$('#themeOptions [data-theme-choice]');
+  const updateVersion = $('#updateVersion');
+  const updateBadge = $('#updateBadge');
+  const updatePlatform = $('#updatePlatform');
+  const setAutoUpdate = $('#setAutoUpdate');
+  const updateCheck = $('#updateCheck');
+  const updateNote = $('#updateNote');
+  const updateError = $('#updateError');
+  const settingsSaved = $('#settingsSaved');
+  let settingsOpener = null;
+  let appInfo = null;
+  let currentPollMs = 2000;
+  let savedStampTimer = null;
+
+  function hideSaved() {
+    clearTimeout(savedStampTimer);
+    savedStampTimer = null;
+    settingsSaved.hidden = true;
+  }
+
+  function showSaved() {
+    if (!settingsDialog.open) return;
+    settingsSaved.textContent = '已保存';
+    settingsSaved.hidden = false;
+    clearTimeout(savedStampTimer);
+    savedStampTimer = setTimeout(() => {
+      savedStampTimer = null;
+      settingsSaved.hidden = true;
+    }, 1600);
+  }
+
+  function storedSettingsSection() {
+    try {
+      const saved = localStorage.getItem(SETTINGS_KEY);
+      return SETTINGS_SECTIONS.includes(saved) ? saved : 'general';
+    } catch {
+      return 'general';
+    }
+  }
+
+  function showGeneralError(msg) {
+    generalError.textContent = msg;
+    generalError.hidden = false;
+  }
+
+  function showUpdateError(msg) {
+    updateError.textContent = msg;
+    updateError.hidden = false;
+  }
+
+  function platformName() {
+    if (appInfo?.platform === 'darwin') return 'macOS';
+    if (appInfo?.platform === 'win32') return 'Windows';
+    return appInfo?.platform || '桌面版';
+  }
+
+  function archName() {
+    if (appInfo?.arch === 'arm64') return 'Apple Silicon';
+    if (appInfo?.arch === 'x64') return 'x64';
+    return appInfo?.arch || '';
+  }
+
+  function syncSystemControls() {
+    const packaged = Boolean(appInfo?.packaged);
+    setAutostart.disabled = !packaged;
+    setCloseBehavior.disabled = !packaged;
+    setAutostart.checked = Boolean(appInfo?.autoStart);
+    setCloseBehavior.value = appInfo?.closeToTray === false ? 'quit' : 'tray';
+    generalNote.hidden = packaged;
+    if (!window.desktop) generalNote.textContent = '这些系统级设置只在桌面应用中可用。';
+  }
+
+  function syncUpdateUI() {
+    if (!appInfo) return;
+    updateVersion.textContent = appInfo.version ? `v${appInfo.version}` : 'v—';
+    updateBadge.hidden = Boolean(appInfo.packaged);
+    const platform = [platformName(), archName()].filter(Boolean).join(' · ');
+    updatePlatform.textContent = platform;
+    const can = Boolean(appInfo.packaged && appInfo.canCheckUpdates);
+    updateCheck.disabled = !can;
+    setAutoUpdate.disabled = !can;
+    setAutoUpdate.checked = appInfo.autoCheckUpdates !== false;
+    if (!appInfo.packaged) {
+      updateNote.textContent = '开发版不检查更新；打包后可用。';
+    } else if (!appInfo.canCheckUpdates) {
+      updateNote.textContent = '当前构建没有配置更新源，无法检查更新。';
+    } else {
+      updateNote.textContent = '';
+    }
+  }
+
+  async function loadAppInfo() {
+    try {
+      appInfo = window.desktop?.appInfo
+        ? await window.desktop.appInfo()
+        : {
+            version: null, platform: null, arch: null, packaged: false,
+            canCheckUpdates: false, autoCheckUpdates: true, closeToTray: true, autoStart: false,
+          };
+    } catch {
+      appInfo = {
+        version: null, platform: null, arch: null, packaged: false,
+        canCheckUpdates: false, autoCheckUpdates: true, closeToTray: true, autoStart: false,
+      };
+    }
+    syncSystemControls();
+    syncUpdateUI();
+  }
+
+  async function loadPollSettings() {
+    try {
+      const res = await fetch('/api/settings', { cache: 'no-store' });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `读取设置失败（${res.status}）`);
+      if (![1000, 2000, 5000].includes(body.pollMs)) throw new Error('服务端返回了未知的刷新频率');
+      currentPollMs = body.pollMs;
+      state.pollMs = body.pollMs;
+      setPoll.value = String(currentPollMs);
+      setText(pollNote, `当前生效：${currentPollMs / 1000} 秒`);
+      generalError.hidden = true;
+    } catch (err) {
+      showGeneralError(String(err.message || err));
+    }
+  }
+
+  async function savePoll(ms, { confirmCost = true } = {}) {
+    if (ms === 1000 && currentPollMs !== 1000 && confirmCost) {
+      const ok = confirm('1 秒刷新更实时，但 SSH 与采样开销会更高。确定切换吗？');
+      if (!ok) {
+        setPoll.value = String(currentPollMs);
+        return false;
+      }
+    }
+    setPoll.disabled = true;
+    generalError.hidden = true;
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ pollMs: ms }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `保存失败（${res.status}）`);
+      currentPollMs = body.pollMs;
+      state.pollMs = body.pollMs;
+      setPoll.value = String(currentPollMs);
+      setText(pollNote, `当前生效：${currentPollMs / 1000} 秒`);
+      restartPolling();
+      live(`刷新频率已改为 ${currentPollMs / 1000} 秒`);
+      showSaved();
+      return true;
+    } catch (err) {
+      setPoll.value = String(currentPollMs);
+      showGeneralError(String(err.message || err));
+      return false;
+    } finally {
+      setPoll.disabled = false;
+    }
+  }
+
+  async function changeAutoStart(enabled) {
+    setAutostart.disabled = true;
+    generalError.hidden = true;
+    try {
+      const result = await window.desktop.setAutoStart(enabled);
+      if (!result.ok) throw new Error(result.reason === 'packaged-only' ? '打包版才能修改开机自启' : '保存失败');
+      appInfo.autoStart = Boolean(result.autoStart);
+      setAutostart.checked = appInfo.autoStart;
+      live(appInfo.autoStart ? '已开启开机自启' : '已关闭开机自启');
+      showSaved();
+    } catch (err) {
+      setAutostart.checked = !enabled;
+      showGeneralError(String(err.message || err));
+    } finally {
+      setAutostart.disabled = !appInfo?.packaged;
+    }
+  }
+
+  async function changeCloseBehavior(value) {
+    setCloseBehavior.disabled = true;
+    generalError.hidden = true;
+    try {
+      const result = await window.desktop.setPref('closeToTray', value === 'tray');
+      appInfo.closeToTray = result.closeToTray;
+      setCloseBehavior.value = result.closeToTray ? 'tray' : 'quit';
+      live(result.closeToTray ? '关闭窗口后会隐藏到托盘' : '关闭窗口会退出应用');
+      showSaved();
+    } catch (err) {
+      setCloseBehavior.value = appInfo?.closeToTray === false ? 'quit' : 'tray';
+      showGeneralError(String(err.message || err));
+    } finally {
+      setCloseBehavior.disabled = !appInfo?.packaged;
+    }
+  }
+
+  setPoll.addEventListener('change', () => { void savePoll(Number(setPoll.value)); });
+  setAutostart.addEventListener('change', () => { void changeAutoStart(setAutostart.checked); });
+  setCloseBehavior.addEventListener('change', () => { void changeCloseBehavior(setCloseBehavior.value); });
+
+  generalReset.addEventListener('click', async () => {
+    generalReset.disabled = true;
+    generalError.hidden = true;
+    try {
+      await savePoll(2000, { confirmCost: false });
+      if (appInfo?.packaged) {
+        setAutostart.checked = false;
+        await changeAutoStart(false);
+        setCloseBehavior.value = 'tray';
+        await changeCloseBehavior('tray');
+      } else {
+        setAutostart.checked = false;
+        setCloseBehavior.value = 'tray';
+      }
+      live('通用设置已恢复默认');
+    } finally {
+      generalReset.disabled = false;
+    }
+  });
+
+  themeOptions.forEach((b) => b.addEventListener('click', () => {
+    applyTheme(b.dataset.themeChoice);
+    live(b.dataset.themeChoice === 'system'
+      ? '主题已跟随系统'
+      : b.dataset.themeChoice === 'light' ? '已切换到浅色模式' : '已切换到深色模式');
+    showSaved();
+  }));
+
+  appearanceReset.addEventListener('click', () => {
+    applyTheme('system');
+    saveRail(false);
+    live('外观设置已恢复默认');
+    showSaved();
+  });
+
+  setAutoUpdate.addEventListener('change', async () => {
+    const enabled = setAutoUpdate.checked;
+    setAutoUpdate.disabled = true;
+    updateError.hidden = true;
+    try {
+      const result = await window.desktop.setPref('autoCheckUpdates', enabled);
+      appInfo.autoCheckUpdates = result.autoCheckUpdates;
+      setAutoUpdate.checked = appInfo.autoCheckUpdates;
+      live(appInfo.autoCheckUpdates ? '启动时会自动检查更新' : '启动时不再自动检查更新');
+      showSaved();
+    } catch (err) {
+      setAutoUpdate.checked = !enabled;
+      showUpdateError(String(err.message || err));
+    } finally {
+      syncUpdateUI();
+    }
+  });
+
+  updateCheck.addEventListener('click', async () => {
+    updateCheck.disabled = true;
+    updateCheck.textContent = '检查中…';
+    updateError.hidden = true;
+    try {
+      const result = await window.desktop.checkForUpdates();
+      if (!result.ok) throw new Error(result.reason === 'unsupported' ? '当前构建不支持检查更新' : '无法检查更新');
+      live('正在检查更新');
+    } catch (err) {
+      showUpdateError(String(err.message || err));
+    } finally {
+      updateCheck.textContent = '检查更新';
+      syncUpdateUI();
+    }
+  });
+
+  function selectSection(name, { focus = true } = {}) {
+    if (!SETTINGS_SECTIONS.includes(name)) name = 'general';
+    hideSaved();
+    try { localStorage.setItem(SETTINGS_KEY, name); } catch {}
+    settingsNavItems.forEach((b) => {
+      const current = b.dataset.section === name;
+      if (current) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+    settingsPanels.forEach((panel) => { panel.hidden = panel.dataset.panel !== name; });
+    const activeHead = settingsPanels.find((panel) => panel.dataset.panel === name)
+      ?.querySelector('.settings-section-head');
+    if (activeHead) activeHead.appendChild(settingsSaved);
+    settingsContent.scrollTop = 0;
+    if (name === 'ssh') primeConnect();
+    if (name === 'notify') void ensureNotify();
+    if (name === 'update') {
+      syncUpdateUI();
+      void loadAppInfo();
+    }
+    if (focus) settingsNavItems.find((b) => b.dataset.section === name)?.focus();
+  }
+
+  function openSettings(section) {
+    if (settingsDialog.open) {
+      if (section) selectSection(section);
+      return;
+    }
+    settingsOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const next = SETTINGS_SECTIONS.includes(section) ? section : storedSettingsSection();
+    document.documentElement.dataset.settings = 'open';
+    settingsDialog.showModal();
+    syncTitle();
+    selectSection(next, { focus: false });
+    void loadPollSettings();
+    void loadAppInfo();
+    const target = settingsNavItems.find((b) => b.dataset.section === next);
+    requestAnimationFrame(() => target?.focus());
+  }
+
+  function closeSettings() {
+    if (settingsDialog.open) settingsDialog.close();
+  }
+
+  settingsBack.addEventListener('click', closeSettings);
+  settingsNavItems.forEach((b) => b.addEventListener('click', () => selectSection(b.dataset.section)));
+  settingsNav.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const index = settingsNavItems.indexOf(document.activeElement);
+    if (index < 0) return;
+    const offset = e.key === 'ArrowDown' ? 1 : -1;
+    const next = settingsNavItems[(index + offset + settingsNavItems.length) % settingsNavItems.length];
+    selectSection(next.dataset.section);
+  });
+
+  settingsDialog.addEventListener('close', () => {
+    document.documentElement.dataset.settings = '';
+    syncTitle();
+    passInput.value = '';
+    connectPrimed = false;
+    hideSaved();
+    if (notifyLoaded) void saveNotify(false).catch(() => {});
+    notifyLoaded = false;
+    const opener = settingsOpener;
+    settingsOpener = null;
+    if (opener?.isConnected) opener.focus();
+  });
+
+  $('#settingsBtn').addEventListener('click', () => openSettings());
+
+  /* ---------- SSH 连接 ---------- */
   const connectForm = $('#connectForm');
   const connectError = $('#connectError');
   const trustRow = $('#trustRow');
@@ -1069,6 +1481,7 @@
   const keyFields = $('#keyFields');
   const passFields = $('#passFields');
   let connectMode = 'key';
+  let connectPrimed = false;
   let hostsLoaded = false;
   let hostsLoading = false;
   let preferredAlias = '';
@@ -1128,7 +1541,7 @@
 
   function setConnectMode(mode) {
     connectMode = mode;
-    $$('#connectDialog .mode-tabs button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === mode ? 'true' : 'false'));
+    $$('#sshSection .mode-tabs button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === mode ? 'true' : 'false'));
     keyFields.hidden = mode !== 'key';
     passFields.hidden = mode !== 'password';
     trustRow.hidden = true;
@@ -1137,7 +1550,9 @@
       : '账号密码登录，适合没有配置免密的主机；密码只保存在本机的系统凭据存储中。');
   }
 
-  function openConnect() {
+  function primeConnect() {
+    if (connectPrimed) return;
+    connectPrimed = true;
     const c = state.data?.connection;
     const pwd = c?.mode === 'password' ? c : null;
     $('#cHost').value = pwd?.host || '';
@@ -1155,8 +1570,6 @@
         : `当前：${c.host}（SSH 配置，免密）`);
     setConnectMode(pwd ? 'password' : 'key');
     void loadSshHosts();
-    connectDialog.showModal();
-    setTimeout(() => (connectMode === 'password' ? passInput : aliasSelect).focus(), 20);
   }
 
   function showConnectError(msg) {
@@ -1204,7 +1617,7 @@
         live('SSH 登录失败');
         return;
       }
-      connectDialog.close();
+      closeSettings();
       passInput.value = '';
       location.hash = '#/';
       await fetchState();
@@ -1218,12 +1631,18 @@
   });
 
   connectClear.addEventListener('click', async () => {
-    if (!confirm('清除已保存的登录？')) return;
+    const current = state.data?.connection;
+    const target = current?.mode === 'password'
+      ? `${current.user}@${current.host}`
+      : current?.host;
+    if (!confirm(target ? `清除 ${target} 的登录？` : '清除已保存的登录？')) return;
     connectClear.disabled = true;
     try {
       const res = await fetch('/api/connection', { method: 'DELETE' });
       if (!res.ok) throw new Error('clear failed');
-      connectDialog.close();
+      passInput.value = '';
+      connectClear.hidden = true;
+      setText($('#connectStatus'), '尚未登录，选择一台服务器重新连接');
       await fetchState();
       live('已清除登录');
     } catch {
@@ -1233,18 +1652,9 @@
     }
   });
 
-  $('#connectBtn').addEventListener('click', openConnect);
-  $$('#connectDialog .mode-tabs button').forEach((b) => b.addEventListener('click', () => setConnectMode(b.dataset.mode)));
-  $('#connectClose').addEventListener('click', () => connectDialog.close());
-  connectDialog.addEventListener('close', () => {
-    passInput.value = '';
-  });
-  connectDialog.addEventListener('click', (e) => {
-    if (e.target === connectDialog) connectDialog.close();
-  });
+  $$('#sshSection .mode-tabs button').forEach((b) => b.addEventListener('click', () => setConnectMode(b.dataset.mode)));
 
-  /* ---------- 微信通知弹窗 ---------- */
-  const notifyDialog = $('#notifyDialog');
+  /* ---------- 蹲守通知 ---------- */
   const notifyForm = $('#notifyForm');
   const notifyError = $('#notifyError');
   const notifyStatus = $('#notifyStatus');
@@ -1254,7 +1664,7 @@
   const nSck = $('#nSck');
   const sptFields = $('#notifySptFields');
   const scFields = $('#notifyScFields');
-  const channelTabs = $$('#notifyDialog [data-channel]');
+  const channelTabs = $$('#panel-notify [data-channel]');
   const nCards = $('#nCards');
   const nFree = $('#nFree');
   const nUtil = $('#nUtil');
@@ -1262,9 +1672,9 @@
   const nTolerance = $('#nTolerance');
   let notifyView = null;
   let notifyChannel = 'spt';
-  // 首次 GET 失败时表单里是空值，此时关闭弹窗不能回写，否则会把已保存的凭据清空
+  // 首次 GET 失败时表单里是空值，此时关闭设置不能回写，否则会把已保存的凭据清空
   let notifyLoaded = false;
-
+  let notifyLoading = false;
 
   function syncNotifyStatus() {
     if (!notifyView) return;
@@ -1324,23 +1734,19 @@
     syncNotifyButton(v);
   }
 
-  async function openNotify() {
-    if (notifyDialog.open) return;
+  async function ensureNotify() {
+    if (notifyLoaded || notifyLoading) return;
+    notifyLoading = true;
     notifyError.hidden = true;
-    notifyLoaded = false;
     notifyForm.setAttribute('aria-busy', 'true');
-    notifyDialog.showModal();
     try {
       fillNotify(await notifyRequest('GET', '/api/notify'));
       notifyLoaded = true;
-      const target = notifyView?.ready
-        ? nCards
-        : notifyChannel === 'serverchan' ? nSck : nSpt;
-      setTimeout(() => target.focus(), 20);
     } catch (err) {
       showNotifyError(String(err.message || err));
     } finally {
       notifyForm.removeAttribute('aria-busy');
+      notifyLoading = false;
     }
   }
 
@@ -1368,7 +1774,7 @@
 
   function autoSaveNotify() {
     if (!notifyLoaded) return;
-    void saveNotify(false).catch((err) => showNotifyError(String(err.message || err)));
+    void saveNotify(false).then(() => showSaved()).catch((err) => showNotifyError(String(err.message || err)));
   }
 
   async function withNotifyBusy(btn, run) {
@@ -1431,7 +1837,7 @@
     });
   });
 
-  $('#notifyBtn').addEventListener('click', openNotify);
+  $('#notifyBtn').addEventListener('click', () => openSettings('notify'));
   channelTabs.forEach((b) => b.addEventListener('click', () => {
     setNotifyChannel(b.dataset.channel);
     autoSaveNotify();
@@ -1439,14 +1845,6 @@
   // A masked credential must not get a new token appended to it.
   nSpt.addEventListener('focus', () => { if (nSpt.value.startsWith('SPT_•')) nSpt.select(); });
   nSck.addEventListener('focus', () => { if (nSck.value.includes('••••')) nSck.select(); });
-  $('#notifyClose').addEventListener('click', () => notifyDialog.close());
-  notifyDialog.addEventListener('close', () => {
-    // Closing by Escape or the X must not lose an edit that never blurred.
-    if (notifyLoaded) void saveNotify(false).catch(() => {});
-  });
-  notifyDialog.addEventListener('click', (e) => {
-    if (e.target === notifyDialog) notifyDialog.close();
-  });
 
   /* ---------- events ---------- */
   document.addEventListener('click', async (e) => {
@@ -1477,13 +1875,6 @@
     }
   });
 
-  $('#theme').addEventListener('click', () => {
-    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-    try { localStorage.setItem(THEME_KEY, next); } catch {}
-    applyTheme(next);
-    live(next === 'light' ? '已切换到浅色模式' : '已切换到深色模式');
-  });
-
   $('#pause').addEventListener('click', () => {
     state.paused = !state.paused;
     const btn = $('#pause');
@@ -1508,11 +1899,11 @@
   // 平台快捷键：设置面板 + 两个视图（mac 用 ⌘，Windows 用 Ctrl）
   document.addEventListener('keydown', (e) => {
     if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
-    // 弹窗打开时由弹窗接管键盘，避免切换路由或重复 showModal
-    if (notifyDialog.open || connectDialog.open) return;
+    // 设置打开时由设置页接管键盘，避免切换路由
+    if (settingsDialog.open) return;
     if (e.key === ',') {
       e.preventDefault();
-      void openNotify();
+      openSettings();
     } else if (e.key === 'r') {
       // macOS 的 Reload 已由应用菜单提供；Windows 和网页版没有菜单，这里补数据刷新
       if (document.documentElement.dataset.os === 'mac') return;
@@ -1524,21 +1915,24 @@
     }
   });
   window.addEventListener('resize', () => { if (state.data) drawSparks(state.data); });
-  // follow the system until the switch is used for the first time
+  // follow the system only while the preference is "system"
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-    if (!storedTheme()) applyTheme(systemTheme());
+    if (themePreference() === 'system') applyTheme('system');
   });
 
   if (document.documentElement.dataset.window && window.OverlayScrollbarsGlobal) {
     const { OverlayScrollbars } = window.OverlayScrollbarsGlobal;
     const scrollbarOptions = { scrollbars: { theme: 'monitor-scrollbar', autoHide: 'leave' } };
     OverlayScrollbars(document.body, scrollbarOptions);
-    $$('dialog.modal, #rangePopover').forEach((el) => {
+    $$('#rangePopover').forEach((el) => {
       OverlayScrollbars({ target: el, elements: { viewport: el } }, scrollbarOptions);
     });
   }
 
+  window.desktop?.onOpenSettings?.(() => openSettings());
+
   applyRoute();
-  syncThemeButton();
+  syncThemeControls();
+  void loadAppInfo();
   loop();
 })();

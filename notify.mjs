@@ -163,6 +163,7 @@ export function createNotifier({
   let config = emptyConfig();
   let window = [];
   let targetGen = 0;
+  let pollStep = pollMs;
   let unknownAt = null;
   let pushRetryAt = 0;
   let pushing = false;
@@ -337,10 +338,10 @@ export function createNotifier({
 
     const count = availableGpus(snapshot.gpus, config.watch, config.rule).length;
     window.push({ t: snapshot.sampledAt, count });
-    window = window.filter((s) => s.t >= at - config.rule.windowSec * 1000 - pollMs);
+    window = window.filter((s) => s.t >= at - config.rule.windowSec * 1000 - pollStep);
     if (!configuredChannels().length || at < pushRetryAt || pushing) return Promise.resolve();
 
-    const result = evaluateWindow(window, config.watch, config.rule, at, pollMs);
+    const result = evaluateWindow(window, config.watch, config.rule, at, pollStep);
     if (!result.qualified) return Promise.resolve();
     return push(snapshot, availableGpus(snapshot.gpus, config.watch, config.rule), result).catch(() => {});
   }
@@ -424,7 +425,11 @@ export function createNotifier({
     stopped = true;
   }
 
-  return { load, stop, resetTarget, markUnknown, onSample, update, startWatch, cancelWatch, test, view, state };
+  function setPollMs(ms) {
+    pollStep = ms;
+  }
+
+  return { load, stop, resetTarget, markUnknown, onSample, update, startWatch, cancelWatch, test, view, state, setPollMs };
 }
 
 function pickNumber(value, min, max, integer, fallback = undefined) {

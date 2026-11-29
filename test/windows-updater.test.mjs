@@ -52,3 +52,20 @@ test('Windows downloads and restarts only after confirming the update', async ()
   await setImmediate();
   assert.deepEqual(actions, [2, 'download', 0.5, 'install', -1]);
 });
+
+test('Windows skips the startup check when automatic checks are disabled', async () => {
+  let checks = 0;
+  const updater = new EventEmitter();
+  updater.checkForUpdates = async () => {
+    checks++;
+    await setImmediate();
+    return { isUpdateAvailable: false };
+  };
+  const dialog = { showMessageBox: async () => ({ response: 1 }) };
+  const manualCheck = startWindowsUpdater(updater, {}, dialog, assert.fail, false);
+  await setImmediate();
+  assert.equal(checks, 0);
+  manualCheck();
+  await setImmediate();
+  assert.equal(checks, 1);
+});

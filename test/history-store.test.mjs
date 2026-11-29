@@ -38,3 +38,11 @@ test('reload keeps valid rows and drops expired or malformed ones', async (t) =>
   assert.equal(win.t.length, 1);
   assert.equal((await readFile(file, 'utf8')).trim().split('\n').length, 1);
 });
+
+test('changing the poll interval updates the returned history step', () => {
+  const store = createHistoryStore({ dataDir: tmpdir(), pollMs: 2000 });
+  store.setPollMs(1000);
+  const now = Date.now();
+  store.append({ t: now, util: [5], mem: [1024], temp: [40] });
+  assert.equal(store.window(now - 500, now + 500).step, 1000);
+});

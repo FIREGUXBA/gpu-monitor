@@ -1,4 +1,4 @@
-export function startWindowsUpdater(updater, window, dialog, installUpdate) {
+export function startWindowsUpdater(updater, window, dialog, installUpdate, autoCheck = true) {
   updater.autoDownload = false;
   updater.autoInstallOnAppQuit = false;
   updater.disableWebInstaller = true;
@@ -50,6 +50,6 @@ export function startWindowsUpdater(updater, window, dialog, installUpdate) {
     }
   }
 
-  void checkForUpdates(false);
+  if (autoCheck) void checkForUpdates(false);
   return () => void checkForUpdates(true);
 }
