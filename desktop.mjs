@@ -1,18 +1,48 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
-import { app, BrowserWindow, dialog, Menu, nativeImage, nativeTheme, protocol, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, protocol, screen, session, shell, Tray } from 'electron';
 import { migrateSourceData } from './migrate.mjs';
 import { startWindowsUpdater } from './windows-updater.mjs';
 import { createShutdown } from './desktop-lifecycle.mjs';
 
 const mac = process.platform === 'darwin';
+const win = process.platform === 'win32';
 const dataDir = resolve(process.env.GPU_MONITOR_DATA_DIR || join(
   process.platform === 'win32' ? process.env.LOCALAPPDATA || app.getPath('appData') : app.getPath('appData'),
   'GPU Monitor',
 ));
 const origin = 'gpu-monitor://panel';
 app.setName('GPU Monitor');
+
+const WINDOW_STATE = join(dataDir, 'window-state.json');
+const DEFAULT_BOUNDS = { width: 900, height: 600 };
+const TITLEBAR_HEIGHT = 32;
+
+// 记住窗口位置与大小；换显示器后旧坐标会落在屏幕外，此时只恢复尺寸
+function readWindowState() {
+  try {
+    const saved = JSON.parse(readFileSync(WINDOW_STATE, 'utf8'));
+    if (![saved.x, saved.y, saved.width, saved.height].every(Number.isFinite)) return DEFAULT_BOUNDS;
+    const visible = screen.getAllDisplays().some(({ workArea: area }) =>
+      saved.x < area.x + area.width && saved.x + saved.width > area.x
+      && saved.y < area.y + area.height && saved.y + saved.height > area.y);
+    return visible
+      ? { x: saved.x, y: saved.y, width: saved.width, height: saved.height }
+      : { width: saved.width, height: saved.height };
+  } catch {
+    return DEFAULT_BOUNDS;
+  }
+}
+
+function saveWindowState(target) {
+  if (!target || target.isMinimized() || target.isFullScreen()) return;
+  try {
+    writeFileSync(WINDOW_STATE, JSON.stringify(target.getNormalBounds()));
+  } catch (error) {
+    console.error('GPU Monitor 保存窗口位置失败:', error);
+  }
+}
 
 function startUpdater() {
   if (!mac || !app.isPackaged) return;
@@ -113,21 +143,47 @@ if (!app.requestSingleInstanceLock()) {
       if (url.host !== 'panel' || url.username || url.password) return new Response(null, { status: 403 });
       const response = await monitor.handleRequest(request);
       response.headers.set('content-security-policy',
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'");
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'");
       return response;
     });
 
     window = new BrowserWindow({
       title: 'GPU Monitor',
       icon: appIcon,
-      width: 900,
-      height: 600,
+      ...DEFAULT_BOUNDS,
+      ...readWindowState(),
       minWidth: 900,
       minHeight: 480,
       show: false,
-      ...(mac && { titleBarStyle: 'hidden', titleBarOverlay: true, trafficLightPosition: { x: 14, y: 11 } }),
-      webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+      // 只有外壳随平台分叉：mac 用内嵌交通灯，Windows 用系统绘制的覆盖层按钮
+      ...(mac
+        ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 15 } }
+        : win
+          ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#171719', symbolColor: '#b4b4b4', height: TITLEBAR_HEIGHT } }
+          : {}),
+      webPreferences: {
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        preload: join(app.getAppPath(), 'preload.cjs'),
+      },
     });
+    ipcMain.on('shell:titlebar', (event, colors) => {
+      if (!win || event.sender !== window.webContents || !colors) return;
+      const hex = (value, fallback) => (typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : fallback);
+      window.setTitleBarOverlay({
+        color: hex(colors.color, '#171719'),
+        symbolColor: hex(colors.symbolColor, '#b4b4b4'),
+        height: TITLEBAR_HEIGHT,
+      });
+    });
+    let stateTimer;
+    const scheduleStateSave = () => {
+      clearTimeout(stateTimer);
+      stateTimer = setTimeout(() => saveWindowState(window), 400);
+    };
+    window.on('resize', scheduleStateSave);
+    window.on('move', scheduleStateSave);
     window.webContents.on('will-frame-navigate', (event) => {
       event.preventDefault();
       if (/^https:\/\//i.test(event.url)) void shell.openExternal(event.url);
@@ -138,12 +194,13 @@ if (!app.requestSingleInstanceLock()) {
       return { action: 'deny' };
     });
     window.on('close', (event) => {
+      saveWindowState(window);
       if (shutdown.started) return;
       event.preventDefault();
       window.hide();
     });
 
-    await window.loadURL(origin + (mac ? '/?window=mac' : '/'));
+    await window.loadURL(`${origin}/?shell=${mac ? 'mac' : win ? 'win' : 'other'}`);
     if (shutdown.started) return;
     loaded = true;
     showPanel();
@@ -163,22 +220,24 @@ if (!app.requestSingleInstanceLock()) {
         autoUpdater.quitAndInstall(true, true);
       }));
     }
-    if (mac && checkForUpdates) {
+    if (mac) {
+      // macOS 必须始终有完整菜单：少写 Edit 角色，⌘C/⌘V/⌘A 会直接失效
       Menu.setApplicationMenu(Menu.buildFromTemplate([
         { role: 'appMenu', submenu: [
           { role: 'about' },
-          { label: '检查更新…', click: checkForUpdates },
+          ...(checkForUpdates ? [{ label: '检查更新…', click: checkForUpdates }] : []),
           { type: 'separator' },
           { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
           { type: 'separator' }, { role: 'quit' },
         ] },
-        { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
+        { role: 'fileMenu' },
+        { role: 'editMenu' },
+        { role: 'viewMenu' },
+        { role: 'windowMenu' },
       ]));
-    } else if (checkForUpdates) {
-      Menu.setApplicationMenu(Menu.buildFromTemplate([
-        { role: 'fileMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
-        { label: '帮助', submenu: [{ label: '检查更新…', click: checkForUpdates }] },
-      ]));
+    } else {
+      // 无边框窗口不画菜单栏；Windows 的通用操作走系统快捷键，检查更新留在托盘菜单
+      Menu.setApplicationMenu(null);
     }
 
     tray = new Tray(trayImage());

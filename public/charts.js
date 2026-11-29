@@ -87,13 +87,14 @@
     // read the width before clearing: clearing collapses the container (its height is the
     // svg), and any forced reflow in that gap makes the browser clamp the page scroll
     const w = Math.max(240, el.clientWidth || 600);
+    el.classList.remove('chart-empty');
     el.innerHTML = '';
     const s = svg('svg', { viewBox: `0 0 ${w} ${h}`, width: '100%', height: h, role: 'img', style: 'display:block;overflow:visible;font-variant-numeric:tabular-nums' }, el);
     return { s, w, h };
   }
   function tooltip(el) {
     let t = el.querySelector('.chart-tip');
-    if (!t) { t = document.createElement('div'); t.className = 'chart-tip'; t.style.cssText = 'position:absolute;pointer-events:none;padding:6px 8px;font:inherit;font-size:12px;line-height:1.35;border-radius:6px;white-space:nowrap;opacity:0;transition:opacity 120ms ease;background:var(--surface,#fff);color:var(--ink,#111);border:1px solid var(--grid,#e5e7eb)'; if (getComputedStyle(el).position === 'static') el.style.position = 'relative'; el.appendChild(t); }
+    if (!t) { t = document.createElement('div'); t.className = 'chart-tip'; t.setAttribute('aria-hidden', 'true'); t.style.cssText = 'position:absolute;pointer-events:none;padding:6px 8px;font:inherit;font-size:12px;line-height:1.35;border-radius:6px;white-space:nowrap;opacity:0;transition:opacity 120ms ease;background:var(--surface,#fff);color:var(--ink,#111);border:1px solid var(--grid,#e5e7eb)'; if (getComputedStyle(el).position === 'static') el.style.position = 'relative'; el.appendChild(t); }
     return t;
   }
   function segmentTooltip(el, format) {
@@ -111,7 +112,9 @@
       const bounds = el.getBoundingClientRect();
       const left = Math.min(event.clientX - bounds.left + 10, bounds.width - tip.offsetWidth);
       tip.style.left = `${Math.max(0, left)}px`;
-      tip.style.top = `${Math.max(8, event.clientY - tip.offsetHeight - 8) - bounds.top}px`;
+      // 以图表自身为坐标原点，并把提示钳制在容器内，靠顶边 hover 时也不会飘出卡片
+      const top = Math.max(8, Math.min(event.clientY - bounds.top - tip.offsetHeight - 8, bounds.height - tip.offsetHeight - 8));
+      tip.style.top = `${top}px`;
       tip.style.opacity = 1;
     };
   }
@@ -247,7 +250,7 @@
     }).join('');
   }
 
-  function line(el, { labels, series, format = fmt.int, tickFormat = null, height = 220, fill = false, min, max, step = false, smooth = false, colourStops = null, annotations, reference, today = null, todayLabel = 'Today', endLabel = false, yTicks = null, xAt = null, legend = null }) {
+  function line(el, { labels, name = '', series, format = fmt.int, tickFormat = null, height = 220, fill = false, min, max, step = false, smooth = false, colourStops = null, annotations, reference, today = null, todayLabel = 'Today', endLabel = false, yTicks = null, xAt = null, legend = null }) {
     el._fmt = format;
     const colourOf = (sr, k) => sr.colour || (k === 0 ? css(el, '--chart-1', '#2f6fdf') : css(el, `--chart-${k + 1}`, css(el, '--chart-muted', '#a3a3a3')));
     const draw = () => {
@@ -314,16 +317,16 @@
       const tip = tooltip(el), rule = svg('line', { y1: padT, y2: h - padB, stroke: css(el, '--axis-ink', '#6b6b6b'), 'stroke-width': 1, opacity: 0 }, g);
       const dots = series.map((sr, k) => svg('circle', { r: 3.5, fill: css(el, '--surface', '#fff'), stroke: gradientStroke || colourOf(sr, k), 'stroke-width': 2, opacity: 0 }, g));
       const hit = svg('rect', { x: padL, y: padT, width: w - padL, height: h - padT - padB, fill: 'transparent' }, s);
-      const move = (ev) => { const r = s.getBoundingClientRect(); const px = ((ev.clientX - r.left) / r.width) * w; const i = Math.max(0, Math.min(labels.length - 1, Math.round(((px - padL) / (w - padL - padR)) * (labels.length - 1)))); rule.setAttribute('x1', x(i)); rule.setAttribute('x2', x(i)); rule.setAttribute('opacity', 0.35); series.forEach((sr, k) => { const v = sr.values[i]; dots[k].setAttribute('cx', x(i)); dots[k].setAttribute('cy', v == null ? -99 : y(Math.min(v, yt.at(-1)))); dots[k].setAttribute('opacity', v == null ? 0 : 1); }); tip.innerHTML = `<div style="opacity:.7">${esc(labels[i])}</div>` + series.map((sr) => `<div><b style="font-weight:600">${sr.values[i] == null ? '–' : esc(format(sr.values[i]))}</b> ${series.length > 1 ? esc(sr.name) : ''}</div>`).join(''); const left = Math.min((x(i) / w) * r.width + 12, r.width - tip.offsetWidth - 4); tip.style.left = `${Math.max(0, left)}px`; tip.style.top = '0px'; tip.style.opacity = 1; };
+      const move = (ev) => { const r = s.getBoundingClientRect(); const px = ((ev.clientX - r.left) / r.width) * w; const i = Math.max(0, Math.min(labels.length - 1, Math.round(((px - padL) / (w - padL - padR)) * (labels.length - 1)))); rule.setAttribute('x1', x(i)); rule.setAttribute('x2', x(i)); rule.setAttribute('opacity', 0.35); series.forEach((sr, k) => { const v = sr.values[i]; dots[k].setAttribute('cx', x(i)); dots[k].setAttribute('cy', v == null ? -99 : y(Math.min(v, yt.at(-1)))); dots[k].setAttribute('opacity', v == null ? 0 : 1); }); tip.innerHTML = `<div style="opacity:.7">${esc(labels[i])}</div>` + series.map((sr) => `<div><b style="font-weight:600">${sr.values[i] == null ? '—' : esc(format(sr.values[i]))}</b> ${series.length > 1 ? esc(sr.name) : ''}</div>`).join(''); const left = Math.min((x(i) / w) * r.width + 12, r.width - tip.offsetWidth - 4); tip.style.left = `${Math.max(0, left)}px`; tip.style.top = `${Math.max(8, ev.clientY - r.top - tip.offsetHeight - 10)}px`; tip.style.opacity = 1; };
       hit.addEventListener('pointermove', move); hit.addEventListener('pointerleave', () => { tip.style.opacity = 0; rule.setAttribute('opacity', 0); dots.forEach((d) => d.setAttribute('opacity', 0)); });
       const last = series[0].values.filter((v) => v != null).at(-1);
-      s.setAttribute('aria-label', `${series.map((x) => x.name).join(', ')}, ${labels[0]} to ${labels.at(-1)}; latest ${last == null ? 'no data' : format(last)}`);
+      s.setAttribute('aria-label', `${name || series.map((x) => x.name).join('、')}：${labels.length} 个采样点，${labels[0]} 至 ${labels.at(-1)}，最新 ${last == null ? '无数据' : format(last)}`);
     };
     draw(); watch(el, draw); settle(draw);
     const lg = series.length > 1 ? legendEl(series.map((sr, k) => ({ label: sr.name, w: 16, draw: (sw) => svg('line', { x1: 0, x2: 16, y1: 6, y2: 6, stroke: colourOf(sr, k), 'stroke-width': 2, 'stroke-dasharray': sr.dash ? '4 3' : null }, sw) })), legend) : null;
     return { legend: lg };
   }
-  function bars(el, { labels, values, segments, format = fmt.int, formatSegment = format, tickFormat = null, height = 200, highlight = null, dim = [], colour, mutedColour, annotations, reference, xAt = null }) {
+  function bars(el, { labels, name = '', values, segments, format = fmt.int, formatSegment = format, tickFormat = null, height = 200, highlight = null, dim = [], colour, mutedColour, annotations, reference, xAt = null }) {
     el._fmt = format;
     const lit = (i) => highlight == null || (Array.isArray(highlight) ? highlight.includes(i) : highlight === i);
     const draw = () => {
@@ -352,7 +355,7 @@
       });
       references(g, el, reference, { y, padL, w, boxes: values.map((v, i) => ({ x0: x(i) - bw / 2, x1: x(i) + bw / 2, y0: y(v), y1: y(0) })) });
       notesOver(g, el, N, { padT, h, padB });
-      s.setAttribute('aria-label', `${labels.length} bars from ${labels[0]} to ${labels.at(-1)}; highest ${format(Math.max(...values))}`);
+      s.setAttribute('aria-label', `${name || '柱状图'}：${labels.length} 个采样点，${labels[0]} 至 ${labels.at(-1)}，最高 ${format(Math.max(...values))}`);
       if (segments) {
         const showTip = segmentTooltip(el, formatSegment);
         s.addEventListener('pointermove', (e) => showTip(e, partsByRect.get(e.target)));
@@ -368,7 +371,7 @@
         if (values[i] == null) { tip.style.opacity = 0; return; }
         tip.innerHTML = `<div style="opacity:.7">${esc(labels[i])}</div><div><b style="font-weight:600">${esc(format(values[i]))}</b></div>`;
         tip.style.left = `${Math.max(0, Math.min((x(i) / w) * r.width + 12, r.width - tip.offsetWidth - 4))}px`;
-        tip.style.top = '0px';
+        tip.style.top = `${Math.max(8, Math.min(ev.clientY - r.top - tip.offsetHeight - 10, r.height - tip.offsetHeight - 8))}px`;
         tip.style.opacity = 1;
       });
       hit.addEventListener('pointerleave', () => { tip.style.opacity = 0; });

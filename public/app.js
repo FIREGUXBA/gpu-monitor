@@ -35,8 +35,8 @@
     dur: (s) => {
       if (s == null) return '—';
       if (s < 60) return `${s} 秒`;
-      if (s < 3600) return `${Math.floor(s / 60)} 分`;
-      if (s < 86400) return `${Math.floor(s / 3600)} 小时 ${Math.floor((s % 3600) / 60)} 分`;
+      if (s < 3600) return `${Math.floor(s / 60)} 分钟`;
+      if (s < 86400) return `${Math.floor(s / 3600)} 小时 ${Math.floor((s % 3600) / 60)} 分钟`;
       return `${Math.floor(s / 86400)} 天 ${Math.floor((s % 86400) / 3600)} 小时`;
     },
   };
@@ -67,7 +67,7 @@
   }
 
   /* ---------- GPU cards ---------- */
-  const temperatureThresholds = [35, 55, 70, 85];
+  const temperatureThresholds = [38, 55, 70, 85];
   const memoryTints = ['#315d89', '#884655', '#376b52', '#654d89', '#876128', '#246b70', '#665748', '#87486f'];
   const memoryColours = new Map();
   const memoryAmount = (mib) => mib < 102.4 ? `${Math.round(mib)} MiB` : fmt.gbUnit(mib);
@@ -90,6 +90,31 @@
 
   function ensureCards(gpus) {
     const grid = $('#gpuGrid');
+    if (!gpus.length) {
+      const d = state.data;
+      const kind = d?.configured === false ? 'unconfigured' : d?.sampledAt ? 'none' : 'sampling';
+      if (grid._emptyKind !== kind) {
+        grid._emptyKind = kind;
+        state.cards.clear();
+        grid.textContent = '';
+        const note = document.createElement('div');
+        note.className = 'grid-empty';
+        if (kind === 'unconfigured') {
+          note.innerHTML = '<p>尚未选择服务器。</p><button type="button" class="primary-btn" data-connect>登录 SSH</button>';
+          note.querySelector('[data-connect]').addEventListener('click', openConnect);
+        } else if (kind === 'sampling') {
+          note.innerHTML = '<p role="status">正在采样…</p>';
+        } else {
+          note.textContent = '这台机器上没有检测到 GPU。';
+        }
+        grid.appendChild(note);
+      }
+      return;
+    }
+    grid._emptyKind = null;
+    grid.querySelector('.grid-empty')?.remove();
+    grid.style.setProperty('--gpu-cols', String(Math.min(gpus.length, 4)));
+    grid.style.setProperty('--gpu-cols-sm', String(Math.min(gpus.length, 2)));
     if (state.cards.size !== gpus.length) {
       grid.textContent = '';
       state.cards.clear();
@@ -102,18 +127,13 @@
         card.setAttribute('tabindex', '0');
         card.setAttribute('aria-pressed', 'false');
         card.dataset.gpu = g.index;
-        const tempGradient = `gpu-temperature-gradient-${state.cards.size}`;
         card.innerHTML = `
           <header class="gpu-head"><h3></h3><span class="gpu-util"><span class="val num"></span><span class="pct">%</span></span></header>
           <div class="spark"></div>
           <div class="gpu-mem"><div class="line"><span>显存</span><span class="num"></span></div><div class="track"></div></div>
           <p class="gpu-meta num">
             <span class="gpu-temp"><svg width="11" height="14" viewBox="0 0 11 14" aria-hidden="true">
-              <defs><linearGradient id="${tempGradient}" x1="5.5" y1="13" x2="5.5" y2="1" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#DC2626"/>
-                <stop offset="100%" stop-color="#FB7185"/>
-              </linearGradient></defs>
-              <g fill="url(#${tempGradient})">
+              <g>
                 <rect x="1.5" y="1.2" width="8" height="1.5" rx="0.75"/>
                 <rect x="1.5" y="3.8" width="8" height="1.5" rx="0.75"/>
                 <rect x="1.5" y="6.4" width="8" height="1.5" rx="0.75"/>
@@ -132,6 +152,7 @@
         expand.addEventListener('click', () => openDetail(g.index));
         const toggle = () => {
           state.gpu = state.gpu === g.index ? null : g.index;
+          live(state.gpu == null ? '已显示全部 GPU 的任务' : `只看 GPU ${state.gpu} 的任务`);
           if (state.data) render(state.data);
         };
         card.addEventListener('click', toggle);
@@ -162,7 +183,7 @@
     card.querySelector('h3').title = g.name;
     const val = card.querySelector('.gpu-util .val');
     setText(val, util);
-    setText(card.querySelector('.gpu-util .pct'), '%');
+    setText(card.querySelector('.gpu-util .pct'), g.util == null ? '' : '%');
     const total = g.memTotal || 0;
     setText(card.querySelector('.gpu-mem .line .num'), `${fmt.gb(g.memUsed)} / ${fmt.gb(total)} GB`);
     const track = card.querySelector('.gpu-mem .track');
@@ -185,11 +206,12 @@
     setText(card.querySelector('.gpu-meta-rest'), ` · ${power} / ${limit} · ${clock}`);
     const on = state.gpu === g.index;
     card.setAttribute('aria-pressed', on ? 'true' : 'false');
-    card.setAttribute('aria-label', `GPU ${g.index}：利用率 ${util}%，显存 ${fmt.gb(g.memUsed)} / ${fmt.gb(total)} GB，温度 ${temp}。${on ? '已选中，点按取消筛选。' : '点按只看这张卡上的任务。'}`);
+    card.setAttribute('aria-label', `GPU ${g.index}：利用率 ${util}${g.util == null ? '' : '%'}，显存 ${fmt.gb(g.memUsed)} / ${fmt.gb(total)} GB，温度 ${temp}。${on ? '已选中，点按取消筛选。' : '点按只看这张卡上的任务。'}`);
   }
 
   function clearChart(el, data) {
     el._draw = null;
+    el.classList.add('chart-empty');
     setText(el, data.history ? '所选时段暂无采样' : '正在读取历史…');
   }
 
@@ -247,6 +269,7 @@
   function drawUtilization(el, labels, values, { height, xAt }) {
     Charts.line(el, {
       labels,
+      name: '利用率',
       series: [{ name: '利用率', values }],
       fill: values.every((v) => v != null),
       format: (v) => `${Math.round(v)}%`,
@@ -355,6 +378,7 @@
     const labels = data.history.t.map(fmt.hhmm);
     Charts.line(tempChart, {
       labels,
+      name: '温度',
       series: [{ name: '温度', values }],
       smooth: true,
       colourStops: [[38, 'var(--temp-cool)'], [55, 'var(--warning)'], [70, 'var(--temp-warm)'], [85, 'var(--negative)']],
@@ -373,7 +397,7 @@
     const g = data.gpus[pos];
     const lineEl = $('#gpuChart'), barEl = $('#gpuMemChart');
     setText($('#gpuDetailTitle'), `GPU ${g.index}`);
-    setText($('#gpuDetailSub'), `${g.name} · 利用率 ${g.util ?? '—'}% · 显存 ${fmt.gb(g.memUsed || 0)} / ${fmt.gb(g.memTotal || 0)} GB · ${g.temp ?? '—'}°C`);
+    setText($('#gpuDetailSub'), `${g.name} · 利用率 ${g.util == null ? '—' : `${g.util}%`} · 显存 ${fmt.gb(g.memUsed || 0)} / ${fmt.gb(g.memTotal || 0)} GB · ${g.temp == null ? '—' : `${g.temp}°C`}`);
     drawTemperature(data, pos);
     const b = bucketHistory(data, pos, lineEl.clientWidth, true);
     // memory history only starts with the first sample recorded after this version, so the bars keep their place
@@ -388,6 +412,7 @@
     if (!withMem) return;
     Charts.bars(barEl, {
       labels: b.labels,
+      name: '显存',
       values: b.mem,
       segments: b.mem.map((gb, i) => memorySegments(gb * 1024, b.taskMem[i], g.index)
         .map((segment) => ({ ...segment, value: segment.value / 1024 }))),
@@ -422,7 +447,6 @@
 
   function focusOverview(card) {
     (card || $('#rangeTrigger')).focus({ preventScroll: true });
-    card?.parentElement.querySelector('.expand')?.focus({ preventScroll: true });
   }
 
   function closeDetail(restoreOverview = true) {
@@ -461,8 +485,9 @@
     e.preventDefault();
     closeDetail();
   }));
-  gpuDetail.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || rangePopover.matches(':popover-open')) return;
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || detailGpu == null) return;
+    if (rangePopover.matches(':popover-open') || document.querySelector('dialog[open]')) return;
     e.preventDefault();
     closeDetail();
   });
@@ -480,14 +505,15 @@
     const utils = data.gpus.map((g) => g.util).filter((v) => v != null);
     const avg = utils.length ? Math.round(utils.reduce((s, v) => s + v, 0) / utils.length) : null;
     const idle = data.configured === false;
+    const sampling = !idle && !data.sampledAt;
     setText($('#kpiMem'), data.gpus.length ? used : '—');
     setText($('#kpiMemSub'), data.gpus.length ? `/ ${total} GB` : '');
     setText($('#kpiUtil'), avg == null ? '—' : String(avg));
-    setText($('#kpiUtil').nextElementSibling, idle ? '' : '%');
-    setText($('#kpiTasks'), idle ? '—' : String(data.tasks.length));
-    setText($('#kpiTasks').nextElementSibling, idle ? '' : '个进程');
-    setText($('#kpiUsers'), idle ? '—' : String(data.users.length));
-    setText($('#kpiUsers').nextElementSibling, idle ? '' : '位');
+    setText($('#kpiUtil').nextElementSibling, avg == null ? '' : '%');
+    setText($('#kpiTasks'), idle || sampling ? '—' : String(data.tasks.length));
+    setText($('#kpiTasks').nextElementSibling, idle || sampling ? '' : '个任务');
+    setText($('#kpiUsers'), idle || sampling ? '—' : String(data.users.length));
+    setText($('#kpiUsers').nextElementSibling, idle || sampling ? '' : '位');
   }
 
   /* ---------- tasks ---------- */
@@ -496,27 +522,33 @@
     li.className = 'task-row';
     li.dataset.pid = String(task.pid);
     li.innerHTML = `
-      <span class="who"><span class="avatar"></span><span class="who-name"></span></span>
+      <span class="who"><span class="avatar" aria-hidden="true"></span><span class="who-name"></span></span>
       <span class="t-main"><span class="t-name"></span><span class="t-sub"></span></span>
       <span class="t-gpu num"></span>
       <span class="t-mem num"></span>
       <span class="t-eta num"></span>
-      <button class="icon-btn" type="button" aria-label="复制完整命令" title="复制完整命令">
+      <button class="icon-btn" type="button">
         <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>
       </button>`;
     const btn = li.querySelector('.icon-btn');
     btn.dataset.copyPid = String(task.pid);
+    btn.setAttribute('aria-label', `复制 PID ${task.pid} 的完整命令`);
+    btn.title = '复制完整命令';
     return li;
   }
 
   function updateTaskRow(li, task) {
     li.querySelector('.avatar').textContent = (task.user || '?').slice(0, 1).toUpperCase();
-    setText(li.querySelector('.who-name'), task.user);
-    setText(li.querySelector('.t-name'), task.title);
+    const who = li.querySelector('.who-name');
+    setText(who, task.user);
+    who.title = task.user || '';
+    const name = li.querySelector('.t-name');
+    setText(name, task.title);
+    name.title = task.title || '';
     setText(li.querySelector('.t-sub'), `#${task.pid} · ${task.sub}`);
     li.querySelector('.t-sub').title = task.cmd;
     setText(li.querySelector('.t-gpu'), `GPU ${task.gpu}`);
-    setText(li.querySelector('.t-mem'), fmt.gbUnit(task.memMib));
+    setText(li.querySelector('.t-mem'), memoryAmount(task.memMib));
     setText(li.querySelector('.t-eta'), fmt.dur(task.elapsed));
   }
 
@@ -544,11 +576,14 @@
     if (!tasks.length) {
       const empty = document.createElement('li');
       empty.className = 'empty';
-      empty.textContent = state.data?.configured === false
-        ? '尚未选择服务器，点左下角「登录」选择一台。'
-        : state.gpu == null
-          ? '这台机器上现在没有 GPU 进程。'
-          : `GPU ${state.gpu} 上现在没有任务。`;
+      const d = state.data;
+      empty.textContent = d?.configured === false
+        ? '尚未选择服务器，点左下角的钥匙图标登录。'
+        : !d?.sampledAt
+          ? '正在采样…'
+          : state.gpu == null
+            ? '这台机器上现在没有任务。'
+            : `GPU ${state.gpu} 上现在没有任务。`;
       ol.appendChild(empty);
     }
   }
@@ -583,7 +618,9 @@
       empty.className = 'empty';
       empty.textContent = state.data?.configured === false
         ? '尚未选择服务器。'
-        : '现在没有用户占用 GPU。';
+        : !state.data?.sampledAt
+          ? '正在采样…'
+          : '现在没有用户占用 GPU。';
       list.appendChild(empty);
       return;
     }
@@ -592,12 +629,14 @@
       const li = document.createElement('li');
       li.className = 'user-row';
       li.innerHTML = `
-        <span class="avatar"></span>
+        <span class="avatar" aria-hidden="true"></span>
         <span><span class="u-name"></span><span class="u-sub"></span></span>
         <span class="u-val num"></span>
         <span class="u-bar"><span></span></span>`;
       li.querySelector('.avatar').textContent = (u.user || '?').slice(0, 1).toUpperCase();
-      setText(li.querySelector('.u-name'), u.user);
+      const name = li.querySelector('.u-name');
+      setText(name, u.user);
+      name.title = u.user || '';
       setText(li.querySelector('.u-sub'), `${u.tasks} 个任务`);
       setText(li.querySelector('.u-val'), `${u.mem.toFixed(1)} GB`);
       li.querySelector('.u-bar > span').style.width = `${Math.round((u.mem / max) * 100)}%`;
@@ -631,22 +670,27 @@
     for (const t of data.tasks) counts.set(t.gpu, (counts.get(t.gpu) || 0) + 1);
     const opts = [{ gpu: null, label: '全部', n: data.tasks.length }];
     for (const g of data.gpus) opts.push({ gpu: g.index, label: `GPU ${g.index}`, n: counts.get(g.index) || 0 });
-    const key = JSON.stringify(opts.map((o) => [o.gpu, o.n])) + '|' + state.gpu;
-    if (wrap._key === key) return;
-    wrap._key = key;
-    wrap.textContent = '';
-    for (const o of opts) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.setAttribute('aria-pressed', state.gpu === o.gpu ? 'true' : 'false');
-      btn.innerHTML = `${o.label} (<span class="num"></span>)`;
+    // update in place: rebuilding the buttons on every poll would drop keyboard focus
+    while (wrap.children.length > opts.length) wrap.lastElementChild.remove();
+    opts.forEach((o, i) => {
+      let btn = wrap.children[i];
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.innerHTML = '<span class="tab-label"></span> (<span class="num"></span>)';
+        btn.addEventListener('click', () => {
+          if (btn._gpu === state.gpu) return;
+          state.gpu = btn._gpu;
+          live(btn._gpu == null ? '已显示全部 GPU 的任务' : `只看 GPU ${btn._gpu} 的任务`);
+          render(state.data);
+        });
+        wrap.appendChild(btn);
+      }
+      btn._gpu = o.gpu;
+      setText(btn.querySelector('.tab-label'), o.label);
       setText(btn.querySelector('.num'), String(o.n));
-      btn.addEventListener('click', () => {
-        state.gpu = o.gpu;
-        render(state.data);
-      });
-      wrap.appendChild(btn);
-    }
+      btn.setAttribute('aria-pressed', String(state.gpu === o.gpu));
+    });
   }
 
   function renderTasksView(data) {
@@ -658,16 +702,25 @@
       renderTaskList($('#taskListFull'), [], true);
       return;
     }
+    if (!data.sampledAt) {
+      // 首个快照之前 tasks 一定是空数组，不能说成「0 个任务」
+      setText($('#tasksFinding'), '正在采样…');
+      setText($('#tasksFoot'), '');
+      $('#tasksFoot').hidden = true;
+      renderFilterTabs(data);
+      renderTaskList($('#taskListFull'), [], true);
+      return;
+    }
     $('#tasksFoot').hidden = false;
     const tasks = state.gpu == null ? data.tasks : data.tasks.filter((t) => t.gpu === state.gpu);
     const used = fmt.gbSum(tasks);
     const gpusUsed = new Set(tasks.map((t) => t.gpu)).size;
     setText($('#tasksFinding'), state.gpu == null
-      ? `${data.tasks.length} 个进程 · ${data.users.length} 位用户 · 合计 ${used} GB 显存`
-      : `GPU ${state.gpu} 上 ${tasks.length} 个进程 · 合计 ${used} GB 显存`);
+      ? `${data.tasks.length} 个任务 · ${data.users.length} 位用户 · 合计 ${used} GB 显存`
+      : `GPU ${state.gpu} 上 ${tasks.length} 个任务 · 合计 ${used} GB 显存`);
     setText($('#tasksFoot'), tasks.length
-      ? `共 ${tasks.length} 个进程 · 分布在 ${gpusUsed} 张卡 · 最久 ${fmt.dur(Math.max(...tasks.map((t) => t.elapsed || 0)))}`
-      : '共 0 个进程');
+      ? `共 ${tasks.length} 个任务 · 分布在 ${gpusUsed} 张卡 · 最久 ${fmt.dur(Math.max(...tasks.map((t) => t.elapsed || 0)))}`
+      : '共 0 个任务');
     renderFilterTabs(data);
     renderTaskList($('#taskListFull'), tasks, true);
   }
@@ -709,16 +762,26 @@
   /* ---------- stamp / notice ---------- */
   function renderStamp() {
     const d = state.data;
-    const text = d?.configured === false
+    const unconfigured = d?.configured === false;
+    const starting = Boolean(d) && !unconfigured && !d.sampledAt && (d.error === '正在采样…' || !d.error);
+    const stale = Boolean(d?.sampledAt) && state.failed;
+    const text = unconfigured
       ? '未连接'
-      : !d?.sampledAt
-        ? (state.failed ? '连接中断' : '正在连接…')
-        : state.paused
-          ? `已暂停 · 数据停在 ${fmt.clock(d.sampledAt)}`
-          : `更新于 ${fmt.clock(d.sampledAt)}`;
+      : state.paused
+        ? d?.sampledAt ? `已暂停 · 数据停在 ${fmt.clock(d.sampledAt)}` : '已暂停'
+        : stale
+          ? `连接中断 · 数据停在 ${fmt.clock(d.sampledAt)}`
+          : !d?.sampledAt
+            ? state.failed ? '连接中断' : '正在采样…'
+            : `更新于 ${fmt.clock(d.sampledAt)}`;
     setText($('#stamp'), text);
     setText($('#stamp2'), text);
     document.body.classList.toggle('paused', state.paused);
+    document.body.dataset.state = unconfigured
+      ? 'unconfigured'
+      : state.failed
+        ? 'stale'
+        : starting ? 'sampling' : d?.sampledAt ? 'live' : 'idle';
   }
 
   function showNotice() {
@@ -743,7 +806,7 @@
         ? '未选择服务器'
         : data.host
           ? `${data.host} · ${data.gpus.length} × ${(data.gpus[0]?.name || 'GPU')}`
-          : `正在连接 ${data.target || '服务器'}…`);
+          : `正在采样 ${data.target || '服务器'}…`);
       setText($('#rack-h'), data.gpus.length ? `${data.gpus.length} 张卡` : '显卡');
     }
     data.gpus.forEach((g) => {
@@ -858,6 +921,8 @@
     rangeForm.hidden = !show;
     customRange.setAttribute('aria-expanded', String(show));
     rangeError.hidden = true;
+    rangeFrom.removeAttribute('aria-invalid');
+    rangeTo.removeAttribute('aria-invalid');
     if (!show) return;
     const now = Date.now();
     const first = Math.ceil((now - DAY) / MINUTE) * MINUTE;
@@ -871,8 +936,10 @@
 
   function setRange(btn, range) {
     presets.forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+    // 自定义不是预设按钮，漏掉会同时高亮两项
+    customRange.setAttribute('aria-pressed', String(btn === customRange));
     const label = Array.isArray(range)
-      ? `自定义 · ${fmt.dur((range[1] - range[0]) / 1000).replace(/分$/, '分钟')}`
+      ? `自定义 · ${fmt.dur((range[1] - range[0]) / 1000)}`
       : `最近 ${btn.textContent}`;
     rangeLabels.forEach((el) => setText(el, label));
     rangePopover.hidePopover();
@@ -884,7 +951,15 @@
   }
 
   rangePopover.addEventListener('beforetoggle', (event) => {
-    if (event.newState === 'open') showRangeForm(Array.isArray(state.range));
+    const open = event.newState === 'open';
+    [rangeTrigger, detailRangeTrigger].forEach((b) => b.setAttribute('aria-expanded', String(open)));
+    if (open) showRangeForm(Array.isArray(state.range));
+  });
+
+  // light dismiss / Esc 关闭时把焦点还给当前可见的触发器
+  rangePopover.addEventListener('toggle', (event) => {
+    if (event.newState === 'closed' || document.activeElement !== document.body) return;
+    (gpuDetail.hidden ? rangeTrigger : detailRangeTrigger).focus({ preventScroll: true });
   });
 
   customRange.addEventListener('click', () => {
@@ -897,13 +972,25 @@
     const from = new Date(rangeFrom.value).getTime();
     const to = new Date(rangeTo.value).getTime();
     const now = Date.now();
-    if (!(from < to) || from < now - DAY || to > now) {
+    const badFrom = !Number.isFinite(from) || !(from < to) || from < now - DAY;
+    const badTo = !Number.isFinite(to) || !(from < to) || to > now;
+    if (badFrom || badTo) {
+      rangeFrom.setAttribute('aria-invalid', String(badFrom));
+      rangeTo.setAttribute('aria-invalid', String(badTo));
       setText(rangeError, '请选择最近 24 小时内的时段，结束时间须晚于开始时间。');
       rangeError.hidden = false;
+      (badFrom ? rangeFrom : rangeTo).focus();
       return;
     }
+    setText(rangeError, '');
+    rangeError.hidden = true;
     setRange(customRange, [from, to]);
   });
+
+  [rangeFrom, rangeTo].forEach((el) => el.addEventListener('input', () => {
+    el.removeAttribute('aria-invalid');
+    rangeError.hidden = true;
+  }));
 
   function applyRoute() {
     closeDetail(false);
@@ -953,9 +1040,20 @@
   function applyTheme(theme) {
     document.documentElement.dataset.theme = theme;
     syncThemeButton();
+    syncTitleBar();
     // the charts bake their stroke colours at draw time, so a theme flip needs a redraw
     if (state.data) drawSparks(state.data);
     if (!gpuDetail.hidden) drawDetail();
+  }
+
+  // Windows 的自定义标题栏由系统覆盖层绘制，换主题后必须同步底色与符号色
+  function syncTitleBar() {
+    if (document.documentElement.dataset.window !== 'win' || !window.desktop?.titleBarColor) return;
+    const style = getComputedStyle(document.documentElement);
+    window.desktop.titleBarColor(
+      style.getPropertyValue('--ground').trim(),
+      style.getPropertyValue('--muted').trim(),
+    );
   }
 
   /* ---------- SSH 登录弹窗 ---------- */
@@ -1164,6 +1262,8 @@
   const nTolerance = $('#nTolerance');
   let notifyView = null;
   let notifyChannel = 'spt';
+  // 首次 GET 失败时表单里是空值，此时关闭弹窗不能回写，否则会把已保存的凭据清空
+  let notifyLoaded = false;
 
 
   function syncNotifyStatus() {
@@ -1225,20 +1325,27 @@
   }
 
   async function openNotify() {
+    if (notifyDialog.open) return;
     notifyError.hidden = true;
+    notifyLoaded = false;
+    notifyForm.setAttribute('aria-busy', 'true');
     notifyDialog.showModal();
     try {
       fillNotify(await notifyRequest('GET', '/api/notify'));
+      notifyLoaded = true;
       const target = notifyView?.ready
         ? nCards
         : notifyChannel === 'serverchan' ? nSck : nSpt;
       setTimeout(() => target.focus(), 20);
     } catch (err) {
       showNotifyError(String(err.message || err));
+    } finally {
+      notifyForm.removeAttribute('aria-busy');
     }
   }
 
   async function saveNotify(syncFields = true) {
+    if (!notifyLoaded) throw new Error('通知设置尚未加载完成');
     const v = await notifyRequest('PUT', '/api/notify', {
       channel: notifyChannel,
       spt: nSpt.value.trim(),
@@ -1260,6 +1367,7 @@
   }
 
   function autoSaveNotify() {
+    if (!notifyLoaded) return;
     void saveNotify(false).catch((err) => showNotifyError(String(err.message || err)));
   }
 
@@ -1334,7 +1442,7 @@
   $('#notifyClose').addEventListener('click', () => notifyDialog.close());
   notifyDialog.addEventListener('close', () => {
     // Closing by Escape or the X must not lose an edit that never blurred.
-    void saveNotify(false).catch(() => {});
+    if (notifyLoaded) void saveNotify(false).catch(() => {});
   });
   notifyDialog.addEventListener('click', (e) => {
     if (e.target === notifyDialog) notifyDialog.close();
@@ -1346,6 +1454,7 @@
     if (!btn) return;
     const task = state.data?.tasks.find((t) => t.pid === Number(btn.dataset.copyPid));
     if (!task) return;
+    const label = `复制 PID ${task.pid} 的完整命令`;
     if (await copyText(task.cmd)) {
       btn.classList.add('done');
       btn.setAttribute('aria-label', '已复制');
@@ -1353,11 +1462,18 @@
       live(`已复制 PID ${task.pid} 的命令`);
       setTimeout(() => {
         btn.classList.remove('done');
-        btn.setAttribute('aria-label', '复制完整命令');
+        btn.setAttribute('aria-label', label);
         btn.querySelector('use').setAttribute('href', '#i-copy');
       }, 1500);
     } else {
+      // 只写进 aria-live 的话视力用户看不到任何失败信号
+      btn.classList.add('failed');
+      btn.setAttribute('aria-label', '复制失败，请手动选择命令');
       live('复制失败，请手动选择命令');
+      setTimeout(() => {
+        btn.classList.remove('failed');
+        btn.setAttribute('aria-label', label);
+      }, 1500);
     }
   });
 
@@ -1389,6 +1505,24 @@
     if (!document.hidden && !state.paused && queryStatus !== 'loading') fetchState();
   });
   window.addEventListener('hashchange', applyRoute);
+  // 平台快捷键：设置面板 + 两个视图（mac 用 ⌘，Windows 用 Ctrl）
+  document.addEventListener('keydown', (e) => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+    // 弹窗打开时由弹窗接管键盘，避免切换路由或重复 showModal
+    if (notifyDialog.open || connectDialog.open) return;
+    if (e.key === ',') {
+      e.preventDefault();
+      void openNotify();
+    } else if (e.key === 'r') {
+      // macOS 的 Reload 已由应用菜单提供；Windows 和网页版没有菜单，这里补数据刷新
+      if (document.documentElement.dataset.os === 'mac') return;
+      e.preventDefault();
+      void fetchState();
+    } else if (e.key === '1' || e.key === '2') {
+      e.preventDefault();
+      location.hash = e.key === '1' ? '#/' : '#/tasks';
+    }
+  });
   window.addEventListener('resize', () => { if (state.data) drawSparks(state.data); });
   // follow the system until the switch is used for the first time
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {

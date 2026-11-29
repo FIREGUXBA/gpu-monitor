@@ -6,23 +6,28 @@
 <title>GPU 监控</title>
 <link rel="icon" type="image/png" href="/favicon.png">
 <script>
-  // 在首次绘制前定好主题：手动选择优先，否则跟随系统，避免闪一下另一套配色
+  // 在首次绘制前定好平台外壳与主题：手动选择优先，否则跟随系统，避免闪一下另一套配色
   (() => {
+    const html = document.documentElement;
     if (location.protocol === 'gpu-monitor:') {
-      document.documentElement.dataset.window = new URLSearchParams(location.search).get('window') === 'mac' ? 'mac' : 'desktop';
+      const shell = new URLSearchParams(location.search).get('shell');
+      if (shell === 'mac' || shell === 'win') {
+        html.dataset.window = shell;
+        html.dataset.os = shell;
+      }
     }
     try {
       const saved = localStorage.getItem('gpu-theme');
       const theme = saved === 'light' || saved === 'dark'
         ? saved
         : matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-      document.documentElement.dataset.theme = theme;
+      html.dataset.theme = theme;
+      if (window.desktop?.titleBarColor) {
+        window.desktop.titleBarColor(theme === 'light' ? '#f4f4f5' : '#171719', theme === 'light' ? '#55575d' : '#b4b4b4');
+      }
     } catch {}
   })();
 </script>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/overlayscrollbars.css">
 <link rel="stylesheet" href="/app.css">
 </head>
@@ -144,7 +149,7 @@
         </div>
         <div class="kpi">
           <div class="kpi-label">运行任务</div>
-          <div class="kpi-value num"><span id="kpiTasks">—</span><small>个进程</small></div>
+          <div class="kpi-value num"><span id="kpiTasks">—</span><small>个任务</small></div>
         </div>
         <div class="kpi">
           <div class="kpi-label">活跃用户</div>
@@ -158,7 +163,7 @@
             <h2 id="rack-h">显卡</h2>
           </div>
           <div id="historyRange" class="history-range">
-            <button type="button" id="rangeTrigger" class="range-trigger" popovertarget="rangePopover">
+            <button type="button" id="rangeTrigger" class="range-trigger" popovertarget="rangePopover" aria-haspopup="dialog" aria-controls="rangePopover" aria-expanded="false">
               <span class="sr-only">图表时间范围，</span>
               <span class="range-caption"><span id="rangeLabel" class="range-label">最近 15 分钟</span><span id="rangeQueryStatus" class="range-query-status"></span></span>
               <span class="range-spinner" aria-hidden="true"></span>
@@ -166,8 +171,8 @@
                 <path d="m3.5 5.5 3.5 3.5 3.5-3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </button>
-            <div id="rangePopover" popover>
-              <p id="rangeQueryError" class="modal-error" hidden>查询失败，仍显示上次的图表。请选择时间范围重试。</p>
+            <div id="rangePopover" popover role="group" aria-label="图表时间范围">
+              <p id="rangeQueryError" class="modal-error" role="alert" hidden>查询失败，仍显示上次的图表。请选择时间范围重试。</p>
               <div class="range-presets" role="group" aria-label="图表时间范围">
                 <button type="button" data-range="5" aria-pressed="false">5 分钟</button>
                 <button type="button" data-range="15" aria-pressed="true">15 分钟</button>
@@ -180,8 +185,8 @@
               </div>
               <form id="rangeForm" class="field-grid range-form" aria-describedby="rangeLimit" hidden>
                 <p id="rangeLimit" class="modal-note">最近 24 小时内</p>
-                <label>开始时间<input type="datetime-local" id="rangeFrom" required></label>
-                <label>结束时间<input type="datetime-local" id="rangeTo" required></label>
+                <label>开始时间<input type="datetime-local" id="rangeFrom" aria-describedby="rangeLimit rangeError" required></label>
+                <label>结束时间<input type="datetime-local" id="rangeTo" aria-describedby="rangeLimit rangeError" required></label>
                 <p id="rangeError" class="modal-error" role="alert" hidden></p>
                 <button type="submit" class="primary-btn">应用</button>
               </form>
@@ -244,7 +249,7 @@
           <p class="finding" id="gpuDetailSub"></p>
         </div>
         <div id="gpuDetailRange" class="history-range">
-          <button type="button" id="gpuDetailRangeTrigger" class="range-trigger" popovertarget="rangePopover">
+          <button type="button" id="gpuDetailRangeTrigger" class="range-trigger" popovertarget="rangePopover" aria-haspopup="dialog" aria-controls="rangePopover" aria-expanded="false">
             <span class="sr-only">图表时间范围，</span>
             <span class="range-caption"><span class="range-label">最近 15 分钟</span><span class="range-query-status"></span></span>
             <span class="range-spinner" aria-hidden="true"></span>
@@ -255,15 +260,15 @@
         </div>
       </header>
       <div class="detail-block">
-        <p class="detail-label">利用率 %</p>
+        <p class="detail-label">利用率</p>
         <div id="gpuChart"></div>
       </div>
       <div class="detail-block" id="gpuMemBlock">
-        <p class="detail-label">显存 GB</p>
+        <p class="detail-label">显存</p>
         <div id="gpuMemChart"></div>
       </div>
       <div class="detail-block">
-        <p class="detail-label">温度 °C</p>
+        <p class="detail-label">温度</p>
         <div id="gpuTempChart"></div>
         <p class="detail-label" id="gpuTempEmpty">暂无温度历史，等待采样。</p>
       </div>
@@ -287,7 +292,7 @@
 
       <section class="panel tasks-panel full" aria-label="全部 GPU 任务">
         <div class="task-head detail" aria-hidden="true">
-          <span>用户</span><span>任务与完整命令</span><span>卡</span><span class="n">显存</span><span class="n">已运行</span><span></span>
+          <span>用户</span><span>任务</span><span>卡</span><span class="n">显存</span><span class="n">已运行</span><span></span>
         </div>
         <ol class="task-list detail" id="taskListFull"></ol>
         <p class="panel-foot" id="tasksFoot">—</p>
@@ -356,7 +361,7 @@
         <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
       </button>
     </header>
-    <p class="modal-note" id="notifyStatus"></p>
+    <p class="modal-note" id="notifyStatus" role="status"></p>
     <div class="mode-tabs" role="group" aria-label="通知通道">
       <button type="button" data-channel="spt" aria-pressed="true">WxPusher</button>
       <button type="button" data-channel="serverchan" aria-pressed="false">Server酱</button>
