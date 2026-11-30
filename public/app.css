@@ -486,6 +486,7 @@ body[data-state="stale"] .live .dot { background: var(--warning); }
 @keyframes range-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   .range-spinner { animation: none; }
+  .watch-btn[aria-busy="true"] .icon { animation: none; }
 }
 #rangeQueryError { margin-bottom: 8px; }
 #gpuGrid[aria-busy="true"] .spark,
@@ -1079,6 +1080,7 @@ body[data-state="stale"] .live .dot { background: var(--warning); }
 
 /* 蹲守：进行中从实心切到描边活口，图标扫掠、圆点呼吸 */
 .watch-btn .icon { flex: none; width: 16px; height: 16px; }
+.watch-btn[aria-busy="true"]:disabled { opacity: 0.85; }
 body[data-watch="on"] .watch-btn { border-color: var(--control); background: none; color: var(--text); }
 body[data-watch="on"] .watch-btn:hover:not(:disabled) { opacity: 1; border-color: var(--faint); background: var(--hover); }
 body[data-watch="on"] .watch-btn .icon,
@@ -1088,6 +1090,12 @@ body[data-watch="on"] .rail-btn#notifyBtn .rail-dot,
 body[data-watch="on"] .nav-dot { animation: watch-pulse 1.6s ease-in-out infinite; }
 @keyframes radar-sweep { to { transform: rotate(360deg); } }
 @keyframes watch-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.watch-btn[aria-busy="true"] .icon,
+body[data-watch="on"] .watch-btn[aria-busy="true"] .icon { animation: switch-spin 700ms linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .watch-btn[aria-busy="true"] .icon,
+  body[data-watch="on"] .watch-btn[aria-busy="true"] .icon { animation: none; }
+}
 
 /* ---------- 全窗口设置 ---------- */
 .settings-dialog {

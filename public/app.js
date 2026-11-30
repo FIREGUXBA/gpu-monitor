@@ -1015,8 +1015,11 @@
     $('#notifyIcon').setAttribute('href', watch ? '#i-radar' : '#i-bell');
     $('#notifyNavIcon').setAttribute('href', watch ? '#i-radar' : '#i-bell');
     setText($('#notifyLabel'), watch ? '蹲守中' : '通知');
-    setText($('#notifyWatchLabel'), watch ? '取消蹲守' : '开始蹲守');
-    $('#notifyWatch').setAttribute('aria-pressed', String(Boolean(watch)));
+    const watchBtn = $('#notifyWatch');
+    if (watchBtn.getAttribute('aria-busy') !== 'true') {
+      setText($('#notifyWatchLabel'), watch ? '取消蹲守' : '开始蹲守');
+    }
+    watchBtn.setAttribute('aria-pressed', String(Boolean(watch)));
     const label = watch
       ? `蹲守中：${watch.cards} 块 GPU，每块 ≥${watch.minFreeGb} GB`
       : '通知设置';
@@ -1147,6 +1150,9 @@
       else showNotice();
       render(data, refreshCharts);
       if (refreshCharts) finishRangeQuery();
+      // The shared agent config can change from another client while this panel
+      // is open; refresh the summary without reloading the form.
+      if (!$('#panel-notify').hidden) syncNotifyStatus();
       if (data.configured === false && !prompted) {
         prompted = true;
         if (!settingsDialog.open) openSettings('ssh');
@@ -2000,6 +2006,7 @@
   const notifyStatus = $('#notifyStatus');
   const notifyLast = $('#notifyLast');
   const notifyWatchBtn = $('#notifyWatch');
+  const notifyWatchIcon = $('#notifyWatchIcon');
   const nSpt = $('#nSpt');
   const nSck = $('#nSck');
   const sptFields = $('#notifySptFields');
@@ -2018,10 +2025,26 @@
 
   function syncNotifyStatus() {
     if (!notifyView) return;
-    const names = [notifyView.hasSpt && 'WxPusher', notifyView.hasServerchan && 'Server酱'].filter(Boolean);
-    if (names.length === 2) setText(notifyStatus, '已配置 WxPusher 和 Server酱，达标时都会推送。');
+    const agent = state.data?.agent;
+    const managed = Boolean(agent?.enabled);
+    const channels = managed ? (agent.channels || {}) : notifyView;
+    const names = [channels.hasSpt && 'WxPusher', channels.hasServerchan && 'Server酱'].filter(Boolean);
+    if (managed) {
+      const who = agent.config?.label ? `（${agent.config.label}）` : '';
+      setText(notifyStatus, `${names.length ? `已配置 ${names.join(' 和 ')}` : '尚未配置通道'}${who}；配置由这台服务器的离线监控保管，所有客户端共用。`);
+    } else if (names.length === 2) setText(notifyStatus, '已配置 WxPusher 和 Server酱，达标时都会推送。');
     else if (names.length === 1) setText(notifyStatus, `已配置 ${names[0]}，达标时推送。`);
     else setText(notifyStatus, '未配置通道：填写任一凭据即可。');
+    if (nSpt) {
+      nSpt.placeholder = managed && channels.hasSpt && !notifyView.hasSpt
+        ? '已保存在服务器，留空则不修改'
+        : 'SPT_…';
+    }
+    if (nSck) {
+      nSck.placeholder = managed && channels.hasServerchan && !notifyView.hasServerchan
+        ? '已保存在服务器，留空则不修改'
+        : 'SCT…';
+    }
   }
 
   function setNotifyChannel(channel) {
@@ -2074,11 +2097,12 @@
   }
 
   async function ensureNotify() {
-    if (notifyLoaded || notifyLoading) return;
+    if (notifyLoading) return;
     notifyLoading = true;
     notifyError.hidden = true;
     notifyForm.setAttribute('aria-busy', 'true');
     try {
+      // Re-read on every visit: another client may have changed the shared config.
       fillNotify(await notifyRequest('GET', '/api/notify'));
       notifyLoaded = true;
     } catch (err) {
@@ -2115,8 +2139,14 @@
     void saveNotify(false).then(() => showSaved()).catch((err) => showNotifyError(String(err.message || err)));
   }
 
-  async function withNotifyBusy(btn, run) {
+  async function withNotifyBusy(btn, run, busyLabel = null) {
+    const busy = Boolean(busyLabel);
     btn.disabled = true;
+    if (busy) {
+      btn.setAttribute('aria-busy', 'true');
+      notifyWatchIcon.setAttribute('href', '#i-spinner');
+      setText($('#notifyWatchLabel'), busyLabel);
+    }
     notifyError.hidden = true;
     try {
       await run();
@@ -2124,6 +2154,11 @@
       showNotifyError(String(err.message || err));
     } finally {
       btn.disabled = false;
+      if (busy) {
+        btn.removeAttribute('aria-busy');
+        notifyWatchIcon.setAttribute('href', '#i-radar');
+        setText($('#notifyWatchLabel'), notifyView?.watch ? '取消蹲守' : '开始蹲守');
+      }
     }
   }
 
@@ -2136,6 +2171,7 @@
   [nSpt, nSck, nCards, nFree, nUtil, nWindow, nTolerance].forEach((el) => el.addEventListener('change', autoSaveNotify));
 
   notifyWatchBtn.addEventListener('click', () => {
+    const cancelling = Boolean(notifyView?.watch);
     void withNotifyBusy(notifyWatchBtn, async () => {
       if (notifyView?.watch) {
         fillNotify(await notifyRequest('DELETE', '/api/notify/watch'));
@@ -2153,7 +2189,7 @@
         live('已开始蹲守，余量达标后会推送微信');
       }
       await fetchState();
-    });
+    }, cancelling ? '正在取消…' : '正在开始…');
   });
 
   $('#notifyTest').addEventListener('click', () => {

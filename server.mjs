@@ -171,6 +171,10 @@ const freshAgentRuntime = () => ({
   retryAt: 0,
   restartAt: 0,
   versionCheckedAt: 0,
+  versionStale: false,
+  channels: { hasSpt: false, hasServerchan: false },
+  config: null,
+  adopted: false,
 });
 
 async function loadAgentConfigs() {
@@ -242,9 +246,131 @@ function adoptAgentWatch() {
   notifier.setWatch(entry.watch || null);
 }
 
-function agentStateView() {  const entry = agentEntry();
+function watchFromAgent(watch) {
+  if (!watch || !(Number(watch.cards) >= 1)) return null;
+  return {
+    cards: Number(watch.cards),
+    minFreeGb: Number(watch.min_free_gb ?? watch.minFreeGb ?? 0),
+  };
+}
+
+// The agent is the source of truth for a shared account: adopt its interval
+// locally instead of pushing ours back.
+function applyAgentInterval(ms) {
+  const next = Number(ms);
+  if (!POLL_OPTIONS.includes(next) || next === pollMs) return;
+  pollMs = next;
+  historyStore.setPollMs(pollMs);
+  notifier.setPollMs(pollMs);
+  void saveSettings();
+}
+
+let agentProbeAt = 0;
+// Set while a local cancel is in flight, so a sync that still reports `armed`
+// (sent before the disarm landed) cannot resurrect the watch.
+let agentDisarmAt = 0;
+
+const ACTIVE_WATCH_STATES = new Set(['armed', 'qualified', 'pushing']);
+
+const watchIsActive = (state) => ACTIVE_WATCH_STATES.has(String(state || ''));
+
+// Keep the local mirror in step with the agent without writing anything back.
+// `watchState` decides whether a watch is armed: config.watch keeps the last
+// used parameters after a disarm, so it must not be treated as an active watch.
+function mirrorAgentConfig(cfg, watchState) {
+  if (!cfg) return;
+  agentRuntime.config = cfg;
+  const local = notifier.view();
+  const watch = watchFromAgent(cfg.watch);
+  const patch = {};
+  if (watch && (watch.cards !== local.defaults.cards || watch.minFreeGb !== local.defaults.minFreeGb)) {
+    patch.defaults = { cards: watch.cards, minFreeGb: watch.minFreeGb };
+  }
+  const rule = (cfg.watch && cfg.watch.rule) || null;
+  if (rule) {
+    const rulePatch = {};
+    for (const name of ['utilIdlePct', 'windowSec', 'tolerance']) {
+      const value = Number(rule[name]);
+      if (Number.isFinite(value) && value !== local.rule[name]) rulePatch[name] = value;
+    }
+    if (Object.keys(rulePatch).length) patch.rule = rulePatch;
+  }
+  if (Object.keys(patch).length) void notifier.update(patch).catch(() => {});
+
+  if (watchIsActive(watchState) && watch) {
+    if (!local.watch && Date.now() < agentDisarmAt) {
+      // A cancel is in flight; ignore a sync that predates the disarm.
+    } else if (watch.cards !== local.watch?.cards || watch.minFreeGb !== local.watch?.minFreeGb) {
+      notifier.setWatch(watch);
+      rememberAgentWatch(watch);
+    }
+  } else {
+    // Disarmed or ended: the target is authoritative, drop the local watch.
+    if (local.watch) {
+      notifier.setWatch(null);
+      rememberAgentWatch(null);
+    }
+    agentDisarmAt = 0;
+  }
+  applyAgentInterval(cfg.interval_ms);
+}
+
+// A second client must adopt the agent's existing config instead of pushing its
+// own empty one. Read-only: no config, no secrets, no arm.
+async function adoptAgent(status) {
+  const cfg = status && status.config;
+  if (!cfg) return false;
+  const key = agentKey();
+  const watch = watchFromAgent(cfg.watch);
+  const state = status.watch && status.watch.state;
+  agentTargets[key] = {
+    ...(agentTargets[key] || {}),
+    enabled: true,
+    disabledAt: null,
+    dataDir: cfg.data_dir || status.data_dir || null,
+    intervalMs: Number(cfg.interval_ms) || 2000,
+    label: cfg.label || targetLabel(),
+    version: status.version || null,
+    // config.watch survives a disarm; only an active state means armed.
+    watch: watchIsActive(state) ? watch : null,
+    adoptedAt: Date.now(),
+  };
+  await saveAgentConfigs();
+  agentRuntime = {
+    ...freshAgentRuntime(),
+    enabled: true,
+    installed: true,
+    healthy: Boolean(status.health && status.health.last_sample_t),
+    version: status.version || null,
+    watch: status.watch || null,
+    health: status.health || null,
+    channels: status.channels || { hasSpt: false, hasServerchan: false },
+    config: cfg,
+    adopted: true,
+    lastSyncAt: Date.now(),
+  };
+  mirrorAgentConfig(cfg, state);
+  return true;
+}
+
+async function probeAgent() {
+  const entry = agentEntry();
+  // Never resurrect an agent the user explicitly disabled on this client.
+  if (entry.enabled || entry.disabledAt || !currentTarget() || stopping) return false;
+  if (Date.now() < agentProbeAt) return false;
+  agentProbeAt = Date.now() + 120000;
+  try {
+    return await adoptAgent(await agentClient.status(runRemote));
+  } catch {
+    return false;
+  }
+}
+
+function agentStateView() {
+  const entry = agentEntry();
   return {
     enabled: Boolean(entry.enabled),
+    adopted: Boolean(agentRuntime.adopted),
     dataDir: entry.dataDir || null,
     installed: agentRuntime.installed,
     healthy: agentRuntime.healthy,
@@ -254,6 +380,9 @@ function agentStateView() {  const entry = agentEntry();
     watch: agentRuntime.watch,
     version: agentRuntime.version,
     lastSyncAt: agentRuntime.lastSyncAt || null,
+    channels: agentRuntime.channels,
+    config: agentRuntime.config,
+    versionStale: Boolean(agentRuntime.versionStale),
   };
 }
 
@@ -710,6 +839,7 @@ async function resetForTarget(file) {
   historyFile = file;
   await loadAgentCursor();
   adoptAgentWatch();
+  agentProbeAt = 0;
   await historyStore.use(file);
 }
 
@@ -844,6 +974,17 @@ async function sampleDirect(gen) {
 
 function markAgentDown(err) {
   const message = String((err && err.message) || err || '离线监控不可用').split('\n')[0].slice(0, 200);
+  if (/No such file|can't open file|没有那个文件|不存在/.test(message)) {
+    // The agent was removed from the target (another client, or a manual purge).
+    // Drop the adopted entry so the next poll falls back to direct sampling.
+    const key = agentKey();
+    delete agentTargets[key];
+    void saveAgentConfigs();
+    notifier.setWatch(null);
+    agentRuntime = { ...freshAgentRuntime(), error: message };
+    agentProbeAt = 0;
+    return;
+  }
   agentRuntime.healthy = false;
   agentRuntime.fallback = true;
   agentRuntime.error = message;
@@ -882,30 +1023,36 @@ async function ingestAgentRows(gen, payload) {
   return added;
 }
 
-async function pushAgentConfig({ armNow = false } = {}) {
-  const entry = agentEntry();
-  if (!entry.enabled) return;
-  const view = notifier.view();
-  const secrets = notifier.secrets();
-  const watch = view.watch
+function agentWatchPayload(view = notifier.view()) {
+  return view.watch
     ? { cards: view.watch.cards, min_free_gb: view.watch.minFreeGb, rule: { ...view.rule } }
     : null;
-  await agentClient.setConfig(runRemote, {
-    rev: Date.now(),
-    client_id: CLIENT_ID,
-    label: targetLabel(),
-    interval_ms: pollMs,
-    retain_ms: RETAIN_MS,
-    max_bytes: entry.maxBytes || agentClient.maxBytesFor(0),
-    watch,
-  });
-  await agentClient.setSecrets(runRemote, {
-    spt: secrets.spt,
-    serverchanKey: secrets.serverchanKey,
-  });
-  if (armNow && view.watch) {
-    await agentClient.arm(runRemote, watch);
+}
+
+// Only send the fields the caller is changing. A full write from a second
+// client used to overwrite the first client's interval and secrets merely by
+// connecting, which is exactly what adopting its config must avoid. `watch` is
+// opt-in so a patch that only touches the interval cannot clear it.
+async function pushAgentConfig({ armNow = false, watch, fields = null } = {}) {
+  const entry = agentEntry();
+  if (!entry.enabled) return;
+  const payload = { rev: Date.now(), client_id: CLIENT_ID, ...(fields || {}) };
+  if (watch !== undefined) payload.watch = watch;
+  else if (armNow) payload.watch = agentWatchPayload();
+  await agentClient.setConfig(runRemote, payload);
+  if (armNow && payload.watch) {
+    await agentClient.arm(runRemote, payload.watch);
   }
+}
+
+// Secrets are patched one key at a time: an untouched field is never sent, so a
+// client with an empty local notify.json cannot clear the other client's token.
+async function pushAgentSecrets(patch) {
+  const clean = {};
+  if (typeof patch?.spt === 'string') clean.spt = patch.spt;
+  if (typeof patch?.serverchanKey === 'string') clean.serverchanKey = patch.serverchanKey;
+  if (!Object.keys(clean).length) return;
+  await agentClient.setSecrets(runRemote, clean);
 }
 
 async function sampleViaAgent(gen) {
@@ -916,11 +1063,9 @@ async function sampleViaAgent(gen) {
   if (!agentRuntime.versionCheckedAt || Date.now() - agentRuntime.versionCheckedAt > 300000) {
     const update = await agentClient.ensureVersion(runRemote);
     agentRuntime.versionCheckedAt = Date.now();
-    agentRuntime.version = agentClient.AGENT_VERSION;
     agentRuntime.installed = true;
-    if (update.uploaded) {
-      await pushAgentConfig({ armNow: Boolean(notifier.view().watch) });
-    }
+    agentRuntime.version = update.version || agentRuntime.version;
+    agentRuntime.versionStale = Boolean(update.stale);
   }
 
   let payload = null;
@@ -948,7 +1093,10 @@ async function sampleViaAgent(gen) {
   if (lastSample && Date.now() - lastSample > Math.max(3 * interval, 15000)) {
     if (Date.now() > (agentRuntime.restartAt || 0)) {
       agentRuntime.restartAt = Date.now() + 60000;
-      void agentClient.restart(runRemote).catch(() => {});
+      // A stopped unit is an explicit choice (disable or purge on another client).
+      // Only a unit systemd still considers active is worth restarting.
+      const state = await agentClient.isActive(runRemote).catch(() => '');
+      if (state === 'active') void agentClient.restart(runRemote).catch(() => {});
     }
     throw new Error('离线监控采样已停止');
   }
@@ -979,26 +1127,24 @@ async function sampleViaAgent(gen) {
   agentRuntime.health = health;
   agentRuntime.watch = payload.watch || null;
   agentRuntime.version = payload.agent?.version || agentRuntime.version;
+  if (payload.channels) agentRuntime.channels = payload.channels;
+  if (payload.config) mirrorAgentConfig(payload.config, payload.watch && payload.watch.state);
   agentRuntime.lastSyncAt = Date.now();
   await saveAgentCursor();
 
-  if (Number(health.interval_ms) && Number(health.interval_ms) !== pollMs) {
-    void pushAgentConfig().catch(() => {});
-  }
+  if (Number(health.interval_ms)) applyAgentInterval(health.interval_ms);
 
   if (payload.watch && payload.watch.state === 'ended') {
     if (notifier.view().watch) await notifier.cancelWatch();
     rememberAgentWatch(null);
-  } else if (payload.watch && payload.watch.state === 'disarmed' && notifier.view().watch) {
-    // The agent DB was rebuilt (reinstall/purge) but the client still has an armed watch.
-    try {
-      await pushAgentConfig({ armNow: true });
-      agentRuntime.watch = { ...payload.watch, state: 'armed' };
-    } catch {}
   }
 }
 
 async function sample(gen) {
+  if (!agentEntry().enabled) {
+    await probeAgent();
+    if (gen !== generation) return;
+  }
   if (!agentEntry().enabled) return sampleDirect(gen);
   try {
     await sampleViaAgent(gen);
@@ -1016,6 +1162,23 @@ function schedulePoll(delay) {
 
 async function enableAgent(input = {}) {
   if (!currentTarget()) throw errorWithStatus(400, '请先连接一台服务器');
+  // A second client on the same account must inherit what is already installed
+  // instead of reinstalling it with its own (possibly empty) settings.
+  const existing = await agentClient.status(runRemote).catch(() => null);
+  if (existing && existing.config) {
+    await adoptAgent(existing);
+    rememberAgentWatch(notifier.view().watch);
+    // Status reads the config files, so it works even when the unit is stopped.
+    // Re-enabling must actually start sampling again.
+    const active = await agentClient.isActive(runRemote).catch(() => '');
+    if (active !== 'active') await agentClient.start(runRemote).catch(() => {});
+    return { ok: true, adopted: true, ...agentStateView() };
+  }
+  // The script may exist while status is temporarily unreadable. Reinstalling
+  // then would overwrite the other client's data directory and secrets.
+  if (await agentClient.remoteHash(runRemote).catch(() => null)) {
+    throw errorWithStatus(409, '这台服务器已安装离线监控，但暂时读不到配置；请稍后重试，不要重复安装');
+  }
   let pre;
   try {
     pre = await agentClient.preflight(runRemote);
@@ -1057,6 +1220,7 @@ async function enableAgent(input = {}) {
   agentTargets[key] = {
     enabled: true,
     dataDir: result.data_dir || dataDir,
+    intervalMs: pollMs,
     maxBytes,
     installedAt: Date.now(),
     version: result.version || agentClient.AGENT_VERSION,
@@ -1074,7 +1238,11 @@ async function enableAgent(input = {}) {
     agentCursor = { seq: 0, t: historyStore.lastT() };
   }
   try {
-    await pushAgentConfig({ armNow: Boolean(notifier.view().watch) });
+    await pushAgentConfig({
+      armNow: Boolean(notifier.view().watch),
+      fields: { label: targetLabel(), interval_ms: pollMs, retain_ms: RETAIN_MS, max_bytes: maxBytes },
+    });
+    await pushAgentSecrets(notifier.secrets());
   } catch (err) {
     agentRuntime.error = `配置下发失败：${String(err.message || err).slice(0, 160)}`;
   }
@@ -1088,7 +1256,7 @@ async function disableAgent() {
     await agentClient.disable(runRemote);
   } catch {}
   if (entry) {
-    agentTargets[key] = { ...entry, enabled: false };
+    agentTargets[key] = { ...entry, enabled: false, disabledAt: Date.now() };
     await saveAgentConfigs();
   }
   agentRuntime = { ...freshAgentRuntime(), enabled: false };
@@ -1309,12 +1477,12 @@ async function logout() {
 
 /* ---------- 运行时设置 ---------- */
 
-function applyPollMs(ms) {
+function applyPollMs(ms, push = true) {
   pollMs = ms;
   historyStore.setPollMs(ms);
   notifier.setPollMs(ms);
-  if (agentEntry().enabled && currentTarget()) {
-    void pushAgentConfig().catch((err) => {
+  if (push && agentEntry().enabled && currentTarget()) {
+    void pushAgentConfig({ fields: { interval_ms: ms } }).catch((err) => {
       agentRuntime.error = `配置下发失败：${String(err.message || err).slice(0, 160)}`;
     });
   }
@@ -1346,7 +1514,7 @@ async function saveSettings() {
 export async function startMonitor() {
   await loadAgentConfigs();
   await loadSettings();
-  applyPollMs(pollMs);
+  applyPollMs(pollMs, false);
   await loadConnection();
   await loadAgentCursor();
   await historyStore.use(historyFile);
@@ -1551,10 +1719,20 @@ export async function handleRequest(req) {
         return sendJson(415, { error: '请使用 application/json' });
       }
       try {
-        const view = await notifier.update(await readJson(req));
+        const input = await readJson(req);
+        const view = await notifier.update(input);
         if (agentEntry().enabled) {
+          const patch = {};
+          if (typeof input.spt === 'string' && input.spt.trim() && !input.spt.includes('•')) {
+            patch.spt = input.spt.trim();
+          }
+          if (typeof input.serverchanKey === 'string' && input.serverchanKey.trim() && !input.serverchanKey.includes('•')) {
+            patch.serverchanKey = input.serverchanKey.trim();
+          }
           try {
-            await pushAgentConfig({ armNow: Boolean(view.watch) });
+            await pushAgentSecrets(patch);
+            // The rule lives inside the watch, so a settings save must carry it.
+            await pushAgentConfig({ watch: agentWatchPayload() });
           } catch (err) {
             return sendJson(200, { ...view, agentError: String(err.message || err).slice(0, 200) });
           }
@@ -1569,6 +1747,9 @@ export async function handleRequest(req) {
 
   if (url.pathname === '/api/notify/watch') {
     if (req.method === 'DELETE') {
+      // Arm the suppression before the save await, so a sync racing this request
+      // cannot re-arm the watch from a stale `armed` reply.
+      agentDisarmAt = Date.now() + 10000;
       const view = await notifier.cancelWatch();
       if (agentEntry().enabled) {
         rememberAgentWatch(null);

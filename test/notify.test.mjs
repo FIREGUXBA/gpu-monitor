@@ -143,6 +143,34 @@ test('a failed push keeps the watch and backs off for 60 seconds', async (t) => 
   assert.match(s.desktops[0].title, /微信通知失败/);
 });
 
+test('cancelling aborts an in-flight push instead of recording a failure', async (t) => {
+  let aborted = false;
+  let startedResolve;
+  const started = new Promise((resolve) => { startedResolve = resolve; });
+  const s = await setup({
+    fetchImpl: (_url, options) => {
+      startedResolve();
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => {
+          aborted = true;
+          reject(new Error('aborted'));
+        });
+      });
+    },
+  });
+  t.after(s.cleanup);
+
+  const feeding = s.feed(35, 2);
+  await started;
+  await s.notifier.cancelWatch();
+  await feeding;
+
+  assert.equal(aborted, true);
+  assert.equal(s.notifier.view().watch, null);
+  assert.equal(s.notifier.view().lastNotify, null, 'an aborted push is not a failure');
+  assert.equal(s.desktops.length, 0);
+});
+
 test('a masked SPT echo keeps the stored credential and other fields still apply', async (t) => {
   let sentSpt = null;
   const s = await setup({

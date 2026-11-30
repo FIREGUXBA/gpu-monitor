@@ -75,6 +75,10 @@
     <path d="M12 12l6.4-4.5" stroke-linecap="round"/>
     <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/>
   </symbol>
+  <symbol id="i-spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+    <circle cx="12" cy="12" r="8.5" opacity=".25"/>
+    <path d="M20.5 12a8.5 8.5 0 0 0-8.5-8.5" stroke-linecap="round"/>
+  </symbol>
   <symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
     <circle cx="12" cy="8.5" r="3.5"/>
     <path d="M5.5 19.5c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6" stroke-linecap="round"/>
@@ -675,7 +679,7 @@
             <p class="settings-status" id="notifyLast"></p>
             <footer class="settings-actions">
               <button type="button" class="ghost-btn" id="notifyTest">发送测试</button>
-              <button type="button" class="primary-btn watch-btn" id="notifyWatch" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-radar"/></svg><span id="notifyWatchLabel">开始蹲守</span></button>
+              <button type="button" class="primary-btn watch-btn" id="notifyWatch" aria-pressed="false"><svg class="icon" aria-hidden="true"><use id="notifyWatchIcon" href="#i-radar"/></svg><span id="notifyWatchLabel">开始蹲守</span></button>
             </footer>
           </form>
         </section>

@@ -337,8 +337,9 @@ WantedBy=default.target
 **升级（每次连接）**
 
 1. `sync` 返回 `version` + `hash`。
-2. 不一致 → 上传到 `agent.py.new` → `agentselfcheck`（`--self-test`：解析一次假样本 + 打开临时 SQLite）→ 原子 `mv` → `systemctl --user restart` → 10s 内健康则完成；否则回滚 `.prev` 并报错。
-3. 升级前把内存窗口落盘；重启后从 DB 回填，空档在曲线上标注。
+2. hash 一致 → 跳过；版本不同 → 只有版本 **更高** 的客户端才上传，低版本客户端标记 `stale` 后保持只读（避免两台机器互相覆盖脚本）。
+3. 上传到 `agent.py.new` → `--self-test`（解析一次假样本 + 打开临时 SQLite）→ 原子 `mv` → 仅当 unit 仍为 `active` 时 `systemctl --user restart` → 10s 内健康则完成；否则回滚 `.prev` 并报错。
+4. 升级前把内存窗口落盘；重启后从 DB 回填，空档在曲线上标注。
 
 **停用（关开关）**
 
@@ -357,6 +358,17 @@ WantedBy=default.target
 - 蹲守面板：agent 模式下显示 `armed/qualified/pushing/ended`、`ratio`、样本数、上次推送结果。
 - Phase 2：一屏总览，列出所有已启用 target 的指令状态与蹲守状态。
 
+### 7.5 多客户端（同一个 SSH 账号）
+
+agent 是账号级单例，`config.json` 和 `secrets.json` 只有一份。因此约定 **target 上的配置是唯一事实源**：
+
+- 客户端连接后（以及未启用时的每 2 分钟探测）先 `status`；发现已有 agent 就 **adopt**：读取 `config`（label / data_dir / interval_ms / watch / rule）和 `channels`（hasSpt / hasServerchan）填进界面，**不写 config、不写 secrets、不 arm、不拉 token 明文**。
+- 本地只保留显示镜像：`notify.json` 的 watch / rule 由 agent 同步而来，token 始终留在 target 的 `secrets.json`（`0600`）。
+- 修改走 patch：只发用户真正改过的字段（`interval_ms` / `watch` / 单个 secret）。未触碰的字段不发，第二台空配置不会清掉第一台的 token。
+- 版本：只有较新的一方能上传脚本，旧客户端 `stale` 只读；`systemctl restart` 只在 unit 仍为 `active` 时执行，避免把别人停用的服务拉起来。
+- 停用 / 卸载是账号级操作：另一个客户端在下一次 `sync` 失败时回退直连采样，并清掉本地 entry。
+- **仍不支持**：同一个账号下两个不同的人各自要一套 token 和 watch。那需要 `config.clients` 多订阅者模型，单写者/adopt 模型不覆盖。
+
 ## 8. 协议（`sync`）
 
 ```bash
@@ -372,6 +384,11 @@ python3 ~/.local/share/gpu-monitor-agent/agent.py sync \
               "disk_guard": false, "degraded": null },
   "watch": { "state": "armed", "qualified": false, "ratio": 0.42,
              "samples": 150, "generation": 3, "last_push_t": null },
+  "config": { "label": "zhichen-server", "data_dir": "/DATACENTER/lin/gpu-monitor",
+              "interval_ms": 2000, "rev": 7,
+              "watch": { "cards": 2, "min_free_gb": 24,
+                         "rule": { "utilIdlePct": 10, "windowSec": 300, "tolerance": 0.1 } } },
+  "channels": { "hasSpt": true, "hasServerchan": false },
   "rows": [
     { "seq": 12346, "t": 1796000123000, "interval_ms": 2000,
       "util": [0, 12, 99, 3], "mem": [1024, 20480, 40960, 0],
@@ -390,6 +407,7 @@ python3 ~/.local/share/gpu-monitor-agent/agent.py sync \
 
 - `gap.from` 表示游标早于保留起点，客户端据此标断点。
 - `snapshot` 在重连后可能延迟一个采样周期；客户端显示“同步中”，不阻断曲线回放。
+- `config` / `channels` 供第二台客户端 adopt 显示，**永远不含 token 明文**。
 - 其他子命令：`install`、`uninstall [--purge]`、`status --json`、`config --set`、`watch --arm/--disarm`、`migrate --to --keep-old`、`--version`、`--self-test`。
 
 ## 9. 生命周期矩阵

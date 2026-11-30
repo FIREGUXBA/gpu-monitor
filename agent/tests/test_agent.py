@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -123,6 +124,40 @@ class StorageTest(unittest.TestCase):
         agent.state_set(conn, "generation", 3)
         conn.commit()
         self.assertEqual(agent.state_get(conn, "generation"), 3)
+        conn.close()
+
+    def test_config_view_mirrors_without_secrets(self):
+        self.config["label"] = "lab-a"
+        self.config["watch"] = {"cards": 2, "min_free_gb": 24, "rule": dict(agent.DEFAULT_RULE)}
+        agent.save_config(self.config)
+        agent.save_secrets({"spt": "SPT_abcdefgh", "serverchanKey": "SCTabcde"})
+        view = agent.config_view(agent.load_config())
+        self.assertEqual(view["label"], "lab-a")
+        self.assertEqual(view["watch"]["cards"], 2)
+        self.assertEqual(view["watch"]["min_free_gb"], 24)
+        self.assertNotIn("spt", json.dumps(view))
+        self.assertEqual(agent.channels_view(), {"hasSpt": True, "hasServerchan": True})
+
+    def test_purge_only_by_marker_owner(self):
+        data = self.config["data_dir"]
+        with mock.patch.dict(os.environ, {"USER": "alice"}):
+            agent.ensure_data_dir(data, "lab-a")
+            self.assertTrue(agent._safe_to_purge(data))
+        with mock.patch.dict(os.environ, {"USER": "bob"}):
+            self.assertFalse(agent._safe_to_purge(data))
+
+    def test_disarm_bumps_generation_to_abort_an_inflight_push(self):
+        agent.save_config(self.config)
+        conn = agent.init_db(self.config)
+        agent.state_set(conn, "generation", 4)
+        agent.state_set(conn, "watch_state", "pushing")
+        conn.commit()
+        conn.close()
+        with mock.patch("sys.stdout", io.StringIO()):
+            agent.cmd_disarm(None)
+        conn = agent.init_db(self.config)
+        self.assertEqual(agent.state_get(conn, "generation"), 5)
+        self.assertEqual(agent.state_get(conn, "watch_state"), "disarmed")
         conn.close()
 
 

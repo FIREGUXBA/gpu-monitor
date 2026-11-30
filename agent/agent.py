@@ -1065,7 +1065,11 @@ def _safe_to_purge(path):
     if real in ("/", os.path.realpath(os.path.expanduser("~"))):
         return False
     marker = read_json(marker_path(real), None)
-    return isinstance(marker, dict) and bool(marker.get("owner"))
+    if not isinstance(marker, dict) or not marker.get("owner"):
+        return False
+    # Only the user who created the directory may purge it. A marker alone used
+    # to be enough, which let a different account delete someone else's data.
+    return marker.get("owner") == (os.environ.get("USER") or _login_user())
 
 
 def cmd_config(args):
@@ -1181,11 +1185,15 @@ def cmd_arm(args):
 def cmd_disarm(args):
     config = load_config()
     conn = init_db(config)
+    # Bump the generation so a push worker already retrying aborts instead of
+    # delivering a message the user just cancelled.
+    generation = (state_get(conn, "generation", 0) or 0) + 1
+    state_set(conn, "generation", generation)
     state_set(conn, "watch_state", "disarmed")
     state_set(conn, "retry_at", 0)
     conn.commit()
     conn.close()
-    print(json.dumps({"ok": True, "state": "disarmed"}))
+    print(json.dumps({"ok": True, "state": "disarmed", "generation": generation}))
 
 
 def watch_view(conn, config, now=None):
@@ -1263,6 +1271,8 @@ def cmd_sync(args):
             },
             "health": health,
             "watch": watch,
+            "config": config_view(config),
+            "channels": channels_view(),
             "rows": rows,
             "oldest_seq": oldest_seq,
             "latest_seq": latest_seq,
@@ -1413,6 +1423,8 @@ def cmd_status(args):
                     "root": root_dir(),
                     "data_dir": config["data_dir"],
                     "interval_ms": config["interval_ms"],
+                    "config": config_view(config),
+                    "channels": channels_view(),
                     "health": health,
                     "watch": watch,
                 },
@@ -1422,6 +1434,25 @@ def cmd_status(args):
     finally:
         if conn:
             conn.close()
+
+
+def config_view(config):
+    """The part of config a second client needs to mirror it. Never includes secrets."""
+    return {
+        "label": config["label"],
+        "data_dir": config["data_dir"],
+        "interval_ms": config["interval_ms"],
+        "rev": config["rev"],
+        "watch": config["watch"],
+    }
+
+
+def channels_view():
+    secrets = load_secrets()
+    return {
+        "hasSpt": bool(secrets.get("spt")),
+        "hasServerchan": bool(secrets.get("serverchanKey")),
+    }
 
 
 def cmd_self_test(args):

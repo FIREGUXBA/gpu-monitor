@@ -80,8 +80,11 @@ export function renderMessage({ target, hostname, gpus, watch, durationMs }) {
 
 /** WxPusher simple SPT push. Injectable fetch keeps the sender testable. */
 export function createSptSender({ fetchImpl = fetch } = {}) {
-  return async function send(spt, { content, summary }) {
+  return async function send(spt, { content, summary }, outer) {
+    if (outer?.aborted) throw new Error('已取消');
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    outer?.addEventListener('abort', abort, { once: true });
     const timer = setTimeout(() => controller.abort(), 5000);
     try {
       const res = await fetchImpl(PUSH_URL, {
@@ -97,15 +100,19 @@ export function createSptSender({ fetchImpl = fetch } = {}) {
       return body;
     } finally {
       clearTimeout(timer);
+      outer?.removeEventListener('abort', abort);
     }
   };
 }
 
 /** Server酱 Turbo: one POST to sctapi.ftqq.com, title is the first line. */
 export function createServerChanSender({ fetchImpl = fetch } = {}) {
-  return async function send(key, { content, summary }) {
+  return async function send(key, { content, summary }, outer) {
+    if (outer?.aborted) throw new Error('已取消');
     const [title, ...rest] = String(content).split('\n');
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    outer?.addEventListener('abort', abort, { once: true });
     const timer = setTimeout(() => controller.abort(), 5000);
     try {
       const res = await fetchImpl(`${SERVERCHAN_URL}/${encodeURIComponent(key)}.send`, {
@@ -121,6 +128,7 @@ export function createServerChanSender({ fetchImpl = fetch } = {}) {
       return body;
     } finally {
       clearTimeout(timer);
+      outer?.removeEventListener('abort', abort);
     }
   };
 }
@@ -167,6 +175,7 @@ export function createNotifier({
   let unknownAt = null;
   let pushRetryAt = 0;
   let pushing = false;
+  let pushAbort = null;
   let stopped = false;
   let lastTarget = null;
   let fileQueue = Promise.resolve();
@@ -309,6 +318,9 @@ export function createNotifier({
   }
 
   async function cancelWatch() {
+    pushAbort?.abort();
+    pushAbort = null;
+    pushing = false;
     config = { ...config, watch: null };
     window = [];
     pushRetryAt = 0;
@@ -321,6 +333,9 @@ export function createNotifier({
     window = [];
     unknownAt = null;
     pushRetryAt = 0;
+    pushAbort?.abort();
+    pushAbort = null;
+    pushing = false;
   }
 
   function markUnknown() {
@@ -357,11 +372,16 @@ export function createNotifier({
       durationMs: result.durationMs,
     });
     pushing = true;
+    const controller = new AbortController();
+    pushAbort = controller;
     const results = await Promise.allSettled(
-      channels.map(({ channel, key }) => sendWithRetry(channel, key, message)),
+      channels.map(({ channel, key }) => sendWithRetry(channel, key, message, controller.signal)),
     );
+    if (pushAbort === controller) pushAbort = null;
     pushing = false;
-    if (stopped) return;
+    // Cancelled while the request was in flight: do not record a failure or
+    // schedule a retry for a watch the user already dropped.
+    if (stopped || controller.signal.aborted) return;
     const failures = results
       .map((r, i) => (r.status === 'rejected'
         ? `${channelLabel(channels[i].channel)}：${String(r.reason?.message || r.reason).slice(0, 160)}`
@@ -388,13 +408,13 @@ export function createNotifier({
     await notifyDesktop({ title: `${snapshot.target} · 微信通知失败`, body: error });
   }
 
-  async function sendWithRetry(channel, key, message) {
+  async function sendWithRetry(channel, key, message, signal) {
     let lastError;
     for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
       if (attempt) await wait(retryDelays[attempt - 1]);
-      if (stopped) throw new Error('已停止');
+      if (stopped || signal?.aborted) throw new Error('已取消');
       try {
-        await senders[channel](key, message);
+        await senders[channel](key, message, signal);
         return;
       } catch (err) {
         lastError = err;
@@ -423,6 +443,8 @@ export function createNotifier({
 
   function stop() {
     stopped = true;
+    pushAbort?.abort();
+    pushAbort = null;
   }
 
   function setPollMs(ms) {

@@ -62,6 +62,26 @@ export async function remoteHash(run) {
   return hash || null;
 }
 
+export function compareVersions(a, b) {
+  const parts = (value) => String(value || '').split('.').slice(0, 3).map((n) => parseInt(n, 10) || 0);
+  const left = parts(a);
+  const right = parts(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (left[i] > right[i]) return 1;
+    if (left[i] < right[i]) return -1;
+  }
+  return 0;
+}
+
+export async function remoteVersion(run) {
+  try {
+    const out = await run(`${REMOTE_AGENT} --version`);
+    return parseJson(out).version || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function upload(run) {
   const { text, hash } = await script();
   const encoded = await base64(text);
@@ -86,13 +106,31 @@ export async function upload(run) {
   return hash;
 }
 
+export async function isActive(run) {
+  try {
+    const out = await run(`systemctl --user is-active ${UNIT_NAME} 2>/dev/null || true`);
+    return String(out).trim();
+  } catch {
+    return '';
+  }
+}
+
 export async function ensureVersion(run) {
   const want = await localHash();
   const have = await remoteHash(run);
-  if (have === want) return { uploaded: false, hash: want };
+  if (have === want) return { uploaded: false, hash: want, version: AGENT_VERSION };
+  const remote = await remoteVersion(run);
+  // Two clients on the same account must not overwrite each other's script every
+  // five minutes. Only the newer client may upgrade; an older one stays read-only.
+  if (remote && compareVersions(remote, AGENT_VERSION) > 0) {
+    return { uploaded: false, stale: true, hash: have, version: remote };
+  }
   await upload(run);
-  await run(`systemctl --user restart ${UNIT_NAME} || true`);
-  return { uploaded: true, hash: want };
+  // Do not resurrect a unit another client disabled on purpose.
+  if ((await isActive(run)) === 'active') {
+    await run(`systemctl --user restart ${UNIT_NAME} || true`);
+  }
+  return { uploaded: true, hash: want, version: AGENT_VERSION };
 }
 
 export async function preflight(run) {
@@ -214,6 +252,10 @@ export async function restart(run) {
   // systemd 245 sometimes returns 1 from `restart` even though the unit is back
   // up; verify the state instead of trusting the exit code.
   await run(`systemctl --user restart ${UNIT_NAME} >/dev/null 2>&1 || true; systemctl --user is-active ${UNIT_NAME}`);
+}
+
+export async function start(run) {
+  await run(`systemctl --user start ${UNIT_NAME}`);
 }
 
 export async function disable(run) {
