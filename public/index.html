@@ -107,6 +107,15 @@
     <path d="M4 7h9M19 7h1M4 17h1M11 17h9" stroke-linecap="round"/>
     <circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/>
   </symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/>
+    <path d="M4 4v4h4"/>
+    <path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/>
+    <path d="M20 20v-4h-4"/>
+  </symbol>
+  <symbol id="i-stats" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+    <path d="M5 20V12M12 20V5M19 20v-6"/>
+  </symbol>
   <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
     <circle cx="12" cy="12" r="9"/><path d="M12 10.5V17M12 7.2v.3" stroke-linecap="round"/>
   </symbol>
@@ -126,6 +135,51 @@
       <button id="railToggle" class="rail-toggle" type="button" aria-controls="appRail" aria-expanded="true" aria-label="收起侧栏" title="收起侧栏">
         <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
       </button>
+    </div>
+    <section class="rail-stats" aria-label="整机概览">
+      <p class="rail-stats-title">整机</p>
+      <dl class="rail-stats-grid">
+        <div class="rail-stat">
+          <dt>显存</dt>
+          <dd><span class="rail-stat-value"><span id="kpiMem">—</span><small>%</small></span><span class="rail-stat-sub" id="kpiMemSub"></span></dd>
+        </div>
+        <div class="rail-stat">
+          <dt>利用率</dt>
+          <dd><span class="rail-stat-value"><span id="kpiUtil">—</span><small>%</small></span></dd>
+        </div>
+        <div class="rail-stat">
+          <dt>运行任务</dt>
+          <dd><span class="rail-stat-value"><span id="kpiTasks">—</span></span></dd>
+        </div>
+        <div class="rail-stat">
+          <dt>活跃用户</dt>
+          <dd><span class="rail-stat-value"><span id="kpiUsers">—</span></span></dd>
+        </div>
+      </dl>
+    </section>
+    <div class="rail-stat-mini" id="railStatsMini" role="img" tabindex="0" aria-label="整机概览">
+      <svg class="icon" aria-hidden="true"><use href="#i-stats"/></svg>
+      <div class="rail-stat-tip" aria-hidden="true">
+        <p class="rail-stats-title">整机</p>
+        <dl class="rail-stats-grid">
+          <div class="rail-stat">
+            <dt>显存</dt>
+            <dd><span class="rail-stat-value"><span id="tipMem">—</span><small>%</small></span><span class="rail-stat-sub" id="tipMemSub"></span></dd>
+          </div>
+          <div class="rail-stat">
+            <dt>利用率</dt>
+            <dd><span class="rail-stat-value"><span id="tipUtil">—</span><small>%</small></span></dd>
+          </div>
+          <div class="rail-stat">
+            <dt>运行任务</dt>
+            <dd><span class="rail-stat-value"><span id="tipTasks">—</span></span></dd>
+          </div>
+          <div class="rail-stat">
+            <dt>活跃用户</dt>
+            <dd><span class="rail-stat-value"><span id="tipUsers">—</span></span></dd>
+          </div>
+        </dl>
+      </div>
     </div>
     <nav class="rail-nav" aria-label="主导航">
       <a class="rail-link" href="#/" data-nav="overview" aria-label="总览" title="总览">
@@ -175,25 +229,6 @@
           <span class="live"><span class="dot" id="liveDot" aria-hidden="true"></span><span id="stamp">正在连接…</span></span>
         </div>
       </header>
-
-      <section class="kpis" aria-label="整机概览">
-        <div class="kpi">
-          <div class="kpi-label">显存占用</div>
-          <div class="kpi-value num"><span id="kpiMem">—</span><small id="kpiMemSub"></small></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">平均利用率</div>
-          <div class="kpi-value num"><span id="kpiUtil">—</span><small>%</small></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">运行任务</div>
-          <div class="kpi-value num"><span id="kpiTasks">—</span><small>个任务</small></div>
-        </div>
-        <div class="kpi">
-          <div class="kpi-label">活跃用户</div>
-          <div class="kpi-value num"><span id="kpiUsers">—</span><small>位</small></div>
-        </div>
-      </section>
 
       <section class="rack" aria-labelledby="rack-h">
         <div class="section-head">
@@ -417,7 +452,7 @@
         <p class="settings-saved" id="settingsSaved" role="status" hidden>已保存</p>
         <section class="settings-panel" id="panel-general" data-panel="general" aria-labelledby="generalTitle">
           <header class="settings-section-head">
-            <h2 id="generalTitle">通用</h2>
+            <h2 id="generalTitle"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg>通用</h2>
           </header>
           <div class="settings-group">
             <div class="setting-row">
@@ -468,7 +503,7 @@
 
         <section class="settings-panel" id="panel-appearance" data-panel="appearance" aria-labelledby="appearanceTitle" hidden>
           <header class="settings-section-head">
-            <h2 id="appearanceTitle">外观</h2>
+            <h2 id="appearanceTitle"><svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg>外观</h2>
           </header>
           <div class="settings-group">
             <div class="setting-row">
@@ -500,7 +535,7 @@
 
         <section class="settings-panel" id="sshSection" data-panel="ssh" aria-labelledby="sshTitle" hidden>
           <header class="settings-section-head">
-            <h2 id="sshTitle">SSH 连接</h2>
+            <h2 id="sshTitle"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>SSH 连接</h2>
           </header>
           <form id="connectForm" class="settings-form">
             <p id="connectStatus" class="settings-status"></p>
@@ -589,7 +624,7 @@
 
         <section class="settings-panel" id="panel-notify" data-panel="notify" aria-labelledby="notifyTitle" hidden>
           <header class="settings-section-head">
-            <h2 id="notifyTitle">蹲守通知</h2>
+            <h2 id="notifyTitle"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>蹲守通知</h2>
           </header>
           <form id="notifyForm" class="settings-form">
             <p class="settings-status" id="notifyStatus" role="status"></p>
@@ -607,7 +642,7 @@
               <label class="wide">Server酱 SendKey
                 <input id="nSck" type="password" autocomplete="off" spellcheck="false" placeholder="SCT…">
               </label>
-              <p class="modal-note wide">扫码获取 SendKey：<a class="external-link" href="https://sct.ftqq.com/sendkey" target="_blank" rel="noreferrer">Server酱<svg class="link-arrow" aria-hidden="true"><use href="#i-external"/></svg></a> · 直接推送到微信，不用装 app</p>
+              <p class="modal-note wide">扫码获取 SendKey：<a class="external-link" href="https://sct.ftqq.com/sendkey" target="_blank" rel="noreferrer">Server酱<svg class="link-arrow" aria-hidden="true"><use href="#i-external"/></svg></a> · 直接推送到微信，不用装 app · 免费版每日限 5 次推送</p>
             </div>
             <div class="field-grid">
               <label>需要几块 GPU
@@ -643,17 +678,19 @@
 
         <section class="settings-panel" id="panel-update" data-panel="update" aria-labelledby="updateTitle" hidden>
           <header class="settings-section-head">
-            <h2 id="updateTitle">版本更新</h2>
+            <h2 id="updateTitle"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>版本更新</h2>
           </header>
-          <div class="version-block">
-            <div class="version-line">
-              <span class="version-number" id="updateVersion">v—</span>
-              <span class="version-badge" id="updateBadge" hidden>开发版</span>
+          <div class="version-card">
+            <div class="version-head">
+              <img class="version-icon" src="/app-icon.png" alt="" width="44" height="44">
+              <div class="version-copy">
+                <h3>GPU Monitor</h3>
+                <p>版本 <span class="version-number" id="updateVersion">v—</span> <span class="version-badge" id="updateBadge" hidden>开发版</span></p>
+                <p id="updatePlatform"></p>
+              </div>
+              <button type="button" class="secondary-btn" id="updateCheck"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>检查更新</button>
             </div>
-            <p id="updatePlatform"></p>
-          </div>
-          <div class="settings-group">
-            <div class="setting-row">
+            <div class="version-row">
               <div class="setting-copy">
                 <h3>启动时自动检查更新</h3>
                 <p>关闭后下次启动不再自动检查；手动检查不受影响。</p>
@@ -663,12 +700,9 @@
                 <span class="switch-ui" aria-hidden="true"></span>
               </label>
             </div>
-            <div class="setting-row">
-              <div class="setting-copy">
-                <h3>手动检查</h3>
-                <p>发现新版本时会询问是否下载并安装。</p>
-              </div>
-              <button type="button" class="secondary-btn" id="updateCheck">检查更新</button>
+            <div class="version-links">
+              <a class="secondary-btn" href="https://github.com/FIREGUXBA/gpu-monitor" target="_blank" rel="noreferrer">GitHub</a>
+              <a class="secondary-btn" href="https://github.com/FIREGUXBA/gpu-monitor/releases" target="_blank" rel="noreferrer">更新日志</a>
             </div>
           </div>
           <p class="modal-note" id="updateNote"></p>

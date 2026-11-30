@@ -189,7 +189,7 @@ if (!app.requestSingleInstanceLock()) {
       show: false,
       // 只有外壳随平台分叉：mac 用内嵌交通灯，Windows 用系统绘制的覆盖层按钮
       ...(mac
-        ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 15 } }
+        ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 12, y: 10 } }
         : win
           ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#171719', symbolColor: '#b4b4b4', height: TITLEBAR_HEIGHT } }
           : {}),

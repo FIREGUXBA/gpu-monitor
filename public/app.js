@@ -132,7 +132,7 @@
         card.innerHTML = `
           <header class="gpu-head"><h3></h3><span class="gpu-util"><span class="val num"></span><span class="pct">%</span></span></header>
           <div class="spark"></div>
-          <div class="gpu-mem"><div class="line"><span>显存</span><span class="num"></span></div><div class="track"></div></div>
+          <div class="gpu-mem"><span class="gpu-mem-label">显存</span><div class="track"></div><span class="num"></span></div>
           <p class="gpu-meta num">
             <span class="gpu-temp"><svg width="11" height="14" viewBox="0 0 11 14" aria-hidden="true">
               <g>
@@ -187,7 +187,7 @@
     setText(val, util);
     setText(card.querySelector('.gpu-util .pct'), g.util == null ? '' : '%');
     const total = g.memTotal || 0;
-    setText(card.querySelector('.gpu-mem .line .num'), `${fmt.gb(g.memUsed)} / ${fmt.gb(total)} GB`);
+    setText(card.querySelector('.gpu-mem .num'), `${fmt.gb(g.memUsed)} / ${fmt.gb(total)} GB`);
     const track = card.querySelector('.gpu-mem .track');
     const segments = memorySegments(g.memUsed, g.taskMem, g.index);
     segments.forEach((segment, i) => {
@@ -499,23 +499,39 @@
     el.addEventListener('pointerleave', () => { el._hovered = false; if (!gpuDetail.hidden) drawDetail(); });
   }
 
-  /* ---------- kpis ---------- */
+  /* ---------- 整机统计（侧栏 2×2） ---------- */
   function renderKpis(data) {
     // both figures come from the per-card values on screen (31.9 + 29.3 + …), never from the unrounded sum
-    const used = data.gpus.reduce((s, g) => s + fmt.gbTenth(g.memUsed || 0), 0).toFixed(1);
-    const total = data.gpus.reduce((s, g) => s + fmt.gbTenth(g.memTotal || 0), 0).toFixed(1);
+    const used = Number(data.gpus.reduce((s, g) => s + fmt.gbTenth(g.memUsed || 0), 0).toFixed(1));
+    const total = Number(data.gpus.reduce((s, g) => s + fmt.gbTenth(g.memTotal || 0), 0).toFixed(1));
     const utils = data.gpus.map((g) => g.util).filter((v) => v != null);
     const avg = utils.length ? Math.round(utils.reduce((s, v) => s + v, 0) / utils.length) : null;
+    const memPct = data.gpus.length && total ? Math.round((used / total) * 100) : null;
     const idle = data.configured === false;
     const sampling = !idle && !data.sampledAt;
-    setText($('#kpiMem'), data.gpus.length ? used : '—');
-    setText($('#kpiMemSub'), data.gpus.length ? `/ ${total} GB` : '');
+    const memText = data.gpus.length ? `${Math.round(used)}/${Math.round(total)} GB` : '';
+    const tasksText = idle || sampling ? '—' : String(data.tasks.length);
+    const usersText = idle || sampling ? '—' : String(data.users.length);
+    setText($('#kpiMem'), memPct == null ? '—' : String(memPct));
+    setText($('#kpiMemSub'), memText);
+    $('#kpiMemSub').title = memText;
     setText($('#kpiUtil'), avg == null ? '—' : String(avg));
     setText($('#kpiUtil').nextElementSibling, avg == null ? '' : '%');
-    setText($('#kpiTasks'), idle || sampling ? '—' : String(data.tasks.length));
-    setText($('#kpiTasks').nextElementSibling, idle || sampling ? '' : '个任务');
-    setText($('#kpiUsers'), idle || sampling ? '—' : String(data.users.length));
-    setText($('#kpiUsers').nextElementSibling, idle || sampling ? '' : '位');
+    setText($('#kpiTasks'), tasksText);
+    setText($('#kpiUsers'), usersText);
+    // 收起侧栏后只剩一个图标，四个指标放进悬浮/聚焦提示
+    const summary = [
+      `显存 ${memPct == null ? '—' : `${memPct}%`}${memText ? ` · ${memText}` : ''}`,
+      `利用率 ${avg == null ? '—' : `${avg}%`}`,
+      `运行任务 ${tasksText}`,
+      `活跃用户 ${usersText}`,
+    ];
+    setText($('#tipMem'), memPct == null ? '—' : String(memPct));
+    setText($('#tipMemSub'), memText);
+    setText($('#tipUtil'), avg == null ? '—' : String(avg));
+    setText($('#tipTasks'), tasksText);
+    setText($('#tipUsers'), usersText);
+    $('#railStatsMini').setAttribute('aria-label', `整机概览：${summary.join('，')}`);
   }
 
   /* ---------- tasks ---------- */
