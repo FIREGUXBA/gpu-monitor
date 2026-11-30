@@ -5,6 +5,8 @@ data/
 node_modules/
 npm-debug.log*
 yarn-error.log*
+__pycache__/
+*.pyc
 
 # 本地环境配置（SSH_HOST、PORT 等）
 .env

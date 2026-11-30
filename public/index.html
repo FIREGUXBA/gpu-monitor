@@ -86,6 +86,10 @@
     <circle cx="8.5" cy="8.5" r="3.5"/>
     <path d="m11 11 7.5 7.5M16 16l2-2M13.5 13.5l2-2" stroke-linecap="round"/>
   </symbol>
+  <symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+    <rect x="3.5" y="4.5" width="17" height="6" rx="1.6"/><rect x="3.5" y="13.5" width="17" height="6" rx="1.6"/>
+    <path d="M7 7.5h.01M7 16.5h.01" stroke-linecap="round"/>
+  </symbol>
   <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
     <path d="M6 6l12 12M18 6 6 18" stroke-linecap="round"/>
   </symbol>
@@ -167,6 +171,7 @@
           <h1 id="scope">正在连接…</h1>
         </div>
         <div class="stamp-box">
+          <span class="agent-pill" id="agentPill" hidden></span>
           <span class="live"><span class="dot" id="liveDot" aria-hidden="true"></span><span id="stamp">正在连接…</span></span>
         </div>
       </header>
@@ -394,6 +399,10 @@
           <button type="button" class="settings-nav-item" data-section="ssh">
             <svg class="icon" aria-hidden="true"><use href="#i-key"/></svg><span>SSH 连接</span>
           </button>
+          <button type="button" class="settings-nav-item" data-section="agent">
+            <svg class="icon" aria-hidden="true"><use href="#i-server"/></svg><span>离线监控</span>
+            <span class="nav-dot" id="agentNavDot" aria-hidden="true"></span>
+          </button>
           <button type="button" class="settings-nav-item" data-section="notify">
             <svg class="icon" aria-hidden="true"><use id="notifyNavIcon" href="#i-bell"/></svg><span>蹲守通知</span>
             <span class="nav-dot" aria-hidden="true"></span>
@@ -530,6 +539,52 @@
               <button type="submit" class="primary-btn" id="connectSubmit">连接并监控</button>
             </footer>
           </form>
+        </section>
+
+        <section class="settings-panel" id="panel-agent" data-panel="agent" aria-labelledby="agentTitle" hidden>
+          <header class="settings-section-head">
+            <h2 id="agentTitle">离线监控</h2>
+          </header>
+          <div class="settings-group">
+            <div class="setting-row">
+              <div class="setting-copy">
+                <h3>启用离线监控</h3>
+                <p>在 target 上常驻一个用户级 agent。客户端关闭、电脑睡眠时仍会采样，并直接推送蹲守通知。</p>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="agentEnable" aria-label="启用离线监控">
+                <span class="switch-ui" aria-hidden="true"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-copy">
+                <h3>数据目录</h3>
+                <p>SQLite 缓冲与健康文件的位置。根分区快满时请选 /DATACENTER* 下自己的目录。</p>
+              </div>
+              <input id="agentDataDir" list="agentDirCandidates" type="text" autocomplete="off" spellcheck="false" placeholder="/DATACENTER4/…" aria-label="离线监控数据目录">
+              <datalist id="agentDirCandidates"></datalist>
+            </div>
+            <div class="setting-row">
+              <div class="setting-copy">
+                <h3>代理状态</h3>
+                <p id="agentStatusText">尚未读取</p>
+              </div>
+              <button type="button" class="secondary-btn" id="agentRefresh">刷新</button>
+            </div>
+            <div class="setting-row">
+              <div class="setting-copy">
+                <h3>移除代理</h3>
+                <p>停止服务并删除脚本、配置、token 和数据目录。清除登录时也可以顺带执行。</p>
+              </div>
+              <button type="button" class="ghost-btn danger" id="agentRemove">移除</button>
+            </div>
+          </div>
+          <p class="modal-note">只在你自己的账号下运行，不需要 root；没有对外监听端口。token 以 0600 保存在 target，同机普通用户不可读，管理员可读。</p>
+          <p class="modal-note" id="agentLingerNote"></p>
+          <p class="modal-error" id="agentError" role="alert" hidden></p>
+          <footer class="settings-actions">
+            <button type="button" class="secondary-btn" id="agentProbe">探测目录</button>
+          </footer>
         </section>
 
         <section class="settings-panel" id="panel-notify" data-panel="notify" aria-labelledby="notifyTitle" hidden>

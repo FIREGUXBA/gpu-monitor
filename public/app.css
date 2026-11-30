@@ -1119,8 +1119,36 @@ body[data-watch="on"] .nav-dot { animation: watch-pulse 1.6s ease-in-out infinit
   border-radius: 50%;
   background: var(--accent);
 }
-body[data-watch="on"] .nav-dot { display: block; }
+body[data-watch="on"] .settings-nav-item[data-section="notify"] .nav-dot { display: block; }
+#agentNavDot[data-state="running"],
+#agentNavDot[data-state="error"] { display: block; }
+#agentNavDot[data-state="error"] { background: var(--warning); }
 [data-rail="collapsed"] .settings-nav-item .nav-dot { display: none; }
+
+.agent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+.agent-pill[hidden] { display: none; }
+.agent-pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.agent-pill[data-state="running"]::before { background: var(--accent); }
+.agent-pill[data-state="error"] { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 40%, var(--line)); }
+.agent-pill[data-state="error"]::before { background: var(--warning); }
+.agent-pill[data-state="fallback"] { color: var(--warning); }
+.agent-pill[data-state="fallback"]::before { background: var(--warning); }
 [data-rail="collapsed"] .settings-back,
 [data-rail="collapsed"] .settings-nav-item { justify-content: center; gap: 0; padding: 0; }
 [data-rail="collapsed"] .settings-back span,
@@ -1258,6 +1286,33 @@ body[data-watch="on"] .nav-dot { display: block; }
 .switch input:checked + .switch-ui::after { transform: translateX(14px); }
 .switch input:focus-visible + .switch-ui { outline: 2px solid var(--accent); outline-offset: 2px; }
 .switch input:disabled + .switch-ui { opacity: 0.4; cursor: default; }
+
+/* 启用/停用离线监控时，把旋钮换成旋转圆环 */
+.switch[data-busy="true"] input + .switch-ui { opacity: 1; cursor: progress; }
+.switch[data-busy="true"] .switch-ui::after,
+.switch[data-busy="true"] input:checked + .switch-ui::after {
+  top: 4px;
+  left: 3px;
+  right: auto;
+  width: 12px;
+  height: 12px;
+  background: transparent;
+  border: 2px solid color-mix(in srgb, var(--muted) 35%, transparent);
+  border-top-color: var(--muted);
+  transform: none;
+  animation: switch-spin 700ms linear infinite;
+}
+.switch[data-busy="true"] input:checked + .switch-ui::after {
+  left: auto;
+  right: 3px;
+  border-color: color-mix(in srgb, var(--ground) 35%, transparent);
+  border-top-color: var(--ground);
+}
+@keyframes switch-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .switch[data-busy="true"] .switch-ui::after,
+  .switch[data-busy="true"] input:checked + .switch-ui::after { animation: none; }
+}
 .settings-form {
   display: grid;
   gap: var(--gap);

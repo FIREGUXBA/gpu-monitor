@@ -1008,6 +1008,32 @@
     btn.setAttribute('aria-label', label);
   }
 
+  function syncAgentPill(agent) {
+    const pill = $('#agentPill');
+    const dot = $('#agentNavDot');
+    const enabled = Boolean(agent?.enabled);
+    const healthy = Boolean(agent?.healthy);
+    const failed = Boolean(agent?.error) && !healthy;
+    if (pill) {
+      pill.hidden = !enabled;
+      pill.dataset.state = !enabled ? '' : failed ? 'error' : healthy ? 'running' : 'running';
+      setText(pill, !enabled
+        ? ''
+        : failed
+          ? '离线监控中断 · 直连采样'
+          : healthy
+            ? '离线监控运行中'
+            : '离线监控连接中');
+      if (failed && agent.error) pill.title = agent.error;
+      else pill.removeAttribute('title');
+    }
+    if (dot) {
+      if (enabled && failed) dot.dataset.state = 'error';
+      else if (enabled && healthy) dot.dataset.state = 'running';
+      else delete dot.dataset.state;
+    }
+  }
+
   /* ---------- stamp / notice ---------- */
   function renderStamp() {
     const d = state.data;
@@ -1049,6 +1075,8 @@
     renderStamp();
     syncTitle();
     syncNotifyButton(data.notify);
+    syncAgentPill(data.agent);
+    syncAgentPanelLive(data.agent);
     const overview = state.route === 'overview';
     if (overview) {
       setText($('#scope'), data.configured === false
@@ -1376,7 +1404,7 @@
 
   /* ---------- 设置 ---------- */
   const SETTINGS_KEY = 'gpu-settings-section';
-  const SETTINGS_SECTIONS = ['general', 'appearance', 'ssh', 'notify', 'update'];
+  const SETTINGS_SECTIONS = ['general', 'appearance', 'ssh', 'agent', 'notify', 'update'];
   const settingsDialog = $('#settingsDialog');
   const settingsContent = $('#settingsContent');
   const settingsNav = $('#settingsNav');
@@ -1711,6 +1739,7 @@
     if (activeHead) activeHead.appendChild(settingsSaved);
     settingsContent.scrollTop = 0;
     if (name === 'ssh') primeConnect();
+    if (name === 'agent') void loadAgentPanel();
     if (name === 'notify') void ensureNotify();
     if (name === 'update') {
       syncUpdateUI();
@@ -1934,15 +1963,19 @@
       ? `${current.user}@${current.host}`
       : current?.host;
     if (!confirm(target ? `清除 ${target} 的登录？` : '清除已保存的登录？')) return;
+    let purgeAgent = false;
+    if (state.data?.agent?.enabled) {
+      purgeAgent = confirm('该服务器还启用了离线监控。\n\n确定：同时移除代理、token 和数据目录。\n取消：只清除登录，agent 会继续在 target 上采样和推送。');
+    }
     connectClear.disabled = true;
     try {
-      const res = await fetch('/api/connection', { method: 'DELETE' });
+      const res = await fetch(`/api/connection${purgeAgent ? '?agent=purge' : ''}`, { method: 'DELETE' });
       if (!res.ok) throw new Error('clear failed');
       passInput.value = '';
       connectClear.hidden = true;
       setText($('#connectStatus'), '尚未登录，选择一台服务器重新连接');
       await fetchState();
-      live('已清除登录');
+      live(purgeAgent ? '已清除登录并移除离线监控' : '已清除登录');
     } catch {
       showConnectError('清除失败，请稍后重试');
     } finally {
@@ -2152,6 +2185,189 @@
   // A masked credential must not get a new token appended to it.
   nSpt.addEventListener('focus', () => { if (nSpt.value.startsWith('SPT_•')) nSpt.select(); });
   nSck.addEventListener('focus', () => { if (nSck.value.includes('••••')) nSck.select(); });
+
+  /* ---------- 离线监控 ---------- */
+  const agentEnable = $('#agentEnable');
+  const agentDataDir = $('#agentDataDir');
+  const agentDirCandidates = $('#agentDirCandidates');
+  const agentStatusText = $('#agentStatusText');
+  const agentRefresh = $('#agentRefresh');
+  const agentRemove = $('#agentRemove');
+  const agentProbe = $('#agentProbe');
+  const agentError = $('#agentError');
+  const agentLingerNote = $('#agentLingerNote');
+  let agentPanel = null;
+  let agentLoading = false;
+  let agentBusy = false;
+
+  function setAgentBusy(busy) {
+    agentBusy = Boolean(busy);
+    const track = agentEnable.closest('.switch');
+    if (track) track.dataset.busy = agentBusy ? 'true' : 'false';
+    agentEnable.setAttribute('aria-busy', agentBusy ? 'true' : 'false');
+    agentEnable.disabled = agentBusy || !state.data?.configured;
+  }
+
+  async function agentRequest(method, body) {
+    const res = await fetch('/api/agent', {
+      method,
+      headers: body ? { 'content-type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `请求失败（${res.status}）`);
+    return data;
+  }
+
+  function showAgentError(message) {
+    agentError.textContent = message;
+    agentError.hidden = false;
+  }
+
+  function agentStatusLine(v) {
+    if (!state.data?.configured) return '先连接一台服务器。';
+    if (!v.enabled) return '未启用：客户端关闭后不会采样，也不会推送蹲守通知。';
+    if (v.error) return `已中断：${v.error}。界面已回退直连采样，蹲守暂停。`;
+    if (!v.healthy) return '正在连接 agent…';
+    const parts = [`运行中 · v${v.version || '?'}`];
+    if (v.health?.last_sample_t) parts.push(`最近采样 ${fmt.clock(v.health.last_sample_t)}`);
+    if (v.health?.db_bytes) parts.push(`缓冲 ${(v.health.db_bytes / 1048576).toFixed(1)} MB`);
+    if (v.health?.disk_guard) parts.push('磁盘保护中（停止落盘）');
+    const labels = {
+      armed: '蹲守中',
+      qualified: '蹲守达标',
+      pushing: '正在推送',
+      ended: '本次蹲守已结束',
+      blocked_no_channel: '缺少通知通道',
+      disarmed: '未蹲守',
+    };
+    if (v.watch?.state) parts.push(labels[v.watch.state] || v.watch.state);
+    if (v.watch?.state === 'armed' && v.watch.ratio != null) parts.push(`窗口 ${(v.watch.ratio * 100).toFixed(0)}%`);
+    if (v.watch?.last_push_t) parts.push(`上次推送 ${fmt.clock(v.watch.last_push_t)}`);
+    return parts.join(' · ');
+  }
+
+  function fillAgentPanel(v) {
+    const previous = agentPanel;
+    agentPanel = v;
+    const pre = v.preflight || previous?.preflight || {};
+    agentEnable.checked = Boolean(v.enabled);
+    agentEnable.disabled = agentBusy || !state.data?.configured;
+    agentDataDir.disabled = Boolean(v.enabled);
+    agentRemove.disabled = !(v.enabled || v.dataDir);
+    setText(agentStatusText, agentStatusLine(v));
+
+    agentDirCandidates.textContent = '';
+    const candidates = Array.isArray(pre.candidates) ? pre.candidates : [];
+    candidates.forEach((candidate) => {
+      const option = document.createElement('option');
+      option.value = candidate.path === pre.home ? pre.defaultDataDir : candidate.path;
+      option.label = `${(candidate.freeKb / 1024 / 1024).toFixed(0)} MB 可用`;
+      agentDirCandidates.appendChild(option);
+    });
+    const fallbackDir = (candidates[0] && (candidates[0].path === pre.home ? pre.defaultDataDir : candidates[0].path)) || '';
+    if (!agentDataDir.value) agentDataDir.value = v.dataDir || pre.suggestedDataDir || pre.defaultDataDir || fallbackDir;
+
+    agentError.hidden = true;
+    if (pre.error) showAgentError(`探测 target 失败：${pre.error}`);
+    if (pre.linger === 'no') {
+      agentLingerNote.textContent = '注意：这台机器没有为你的账号开启 linger，注销或重启后 agent 不会自动恢复。';
+    } else if (pre.linger === 'yes') {
+      agentLingerNote.textContent = 'linger 已开启：注销和重启后 agent 会自动恢复。';
+    } else if (pre.linger) {
+      agentLingerNote.textContent = `linger 状态：${pre.linger}`;
+    } else {
+      agentLingerNote.textContent = '';
+    }
+  }
+
+  function syncAgentPanelLive(agent) {
+    if (!agent || !settingsDialog?.open || agentBusy) return;
+    const panel = $('#panel-agent');
+    if (!panel || panel.hidden) return;
+    setText(agentStatusText, agentStatusLine(agent));
+    agentEnable.checked = Boolean(agent.enabled);
+    agentRemove.disabled = !(agent.enabled || agent.dataDir);
+  }
+
+  async function loadAgentPanel() {    if (agentLoading) return;
+    agentLoading = true;
+    agentError.hidden = true;
+    agentEnable.disabled = true;
+    setText(agentStatusText, '正在读取…');
+    try {
+      fillAgentPanel(await agentRequest('GET'));
+    } catch (err) {
+      setText(agentStatusText, '读取失败');
+      showAgentError(String(err.message || err));
+    } finally {
+      agentLoading = false;
+      if (!agentBusy) setAgentBusy(false);
+    }
+  }
+
+  async function setAgentEnabled(enable) {
+    setAgentBusy(true);
+    agentError.hidden = true;
+    setText(agentStatusText, enable ? '正在启用离线监控…' : '正在停用离线监控…');
+    try {
+      if (enable) {
+        const dataDir = agentDataDir.value.trim();
+        if (!dataDir.startsWith('/')) throw new Error('数据目录必须是绝对路径');
+        const ok = confirm(
+          `将在 target 上安装并常驻离线监控：\n\n` +
+            `• 数据目录：${dataDir}\n` +
+            `• 服务：systemd 用户服务 gpu-monitor-agent\n` +
+            `• 脚本：~/.local/share/gpu-monitor-agent/agent.py\n\n` +
+            `不需要 root；通知 token 会以 0600 写入 target。\n可以随时在这里移除。继续吗？`,
+        );
+        if (!ok) {
+          agentEnable.checked = false;
+          if (agentPanel) setText(agentStatusText, agentStatusLine(agentPanel));
+          return;
+        }
+        fillAgentPanel(await agentRequest('POST', { action: 'enable', dataDir }));
+        live('离线监控已启用，agent 正在接管采样');
+      } else {
+        if (!confirm('停用后保留脚本和数据，但客户端关闭时不再采样和推送。继续吗？')) {
+          agentEnable.checked = true;
+          if (agentPanel) setText(agentStatusText, agentStatusLine(agentPanel));
+          return;
+        }
+        fillAgentPanel(await agentRequest('POST', { action: 'disable' }));
+        live('离线监控已停用，数据仍保留');
+      }
+      showSaved();
+      await fetchState();
+    } catch (err) {
+      agentEnable.checked = !enable;
+      if (agentPanel) setText(agentStatusText, agentStatusLine(agentPanel));
+      showAgentError(String(err.message || err));
+    } finally {
+      setAgentBusy(false);
+    }
+  }
+
+  agentEnable.addEventListener('change', () => { void setAgentEnabled(agentEnable.checked); });
+  agentRefresh.addEventListener('click', () => { void loadAgentPanel(); });
+  agentProbe.addEventListener('click', () => { void loadAgentPanel(); });
+  agentRemove.addEventListener('click', () => {
+    void (async () => {
+      if (!confirm('将停止服务并删除 target 上的脚本、配置、token 和数据目录。确定移除吗？')) return;
+      agentRemove.disabled = true;
+      agentError.hidden = true;
+      try {
+        fillAgentPanel(await agentRequest('POST', { action: 'uninstall', purge: true }));
+        live('离线监控已移除');
+        showSaved();
+        await fetchState();
+      } catch (err) {
+        agentRemove.disabled = false;
+        showAgentError(String(err.message || err));
+      }
+    })();
+  });
 
   /* ---------- events ---------- */
   document.addEventListener('click', async (e) => {

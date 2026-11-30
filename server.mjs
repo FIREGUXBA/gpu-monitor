@@ -9,6 +9,7 @@ import os from 'node:os';
 import { Client } from 'ssh2';
 import { createHistoryStore } from './history.mjs';
 import { createNotifier } from './notify.mjs';
+import * as agentClient from './agent-client.mjs';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const PUBLIC = join(ROOT, 'public');
@@ -23,6 +24,8 @@ const DATA_DIR = process.env.GPU_MONITOR_DATA_DIR ? resolve(process.env.GPU_MONI
 const HISTORY_DEFAULT = join(DATA_DIR, 'history.jsonl');
 const CONN_FILE = join(DATA_DIR, 'connection.json');
 const SETTINGS_FILE = join(DATA_DIR, 'settings.json');
+const AGENT_FILE = join(DATA_DIR, 'agent.json');
+const AGENT_CURSOR_FILE = join(DATA_DIR, 'agent-cursor.json');
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '127.0.0.1';
 const SSH_HOST = process.env.SSH_HOST || '';
@@ -107,6 +110,22 @@ const historyStore = createHistoryStore({
   compactEvery: COMPACT_EVERY,
 });
 const notifier = createNotifier({ dataDir: DATA_DIR, pollMs });
+const CLIENT_ID = createHash('sha1').update(`${os.hostname()}:${DATA_DIR}`).digest('hex').slice(0, 16);
+let agentTargets = {};
+let agentCursor = { seq: 0, t: 0 };
+let agentRuntime = {
+  enabled: false,
+  installed: false,
+  healthy: false,
+  fallback: false,
+  error: null,
+  health: null,
+  watch: null,
+  version: null,
+  lastSyncAt: 0,
+  retryAt: 0,
+  restartAt: 0,
+};
 
 const keyTarget = () => (active.mode === 'key' && active.host) || SSH_HOST || null;
 
@@ -117,16 +136,126 @@ const targetLabel = () =>
 
 const accountKey = (cfg) => `${cfg.user}@${cfg.host}:${cfg.port}`;
 
+const targetKeyOf = (cfg) =>
+  cfg &&
+  (cfg.mode === 'password'
+    ? accountKey(cfg)
+    : cfg.host && cfg.host !== SSH_HOST
+      ? `ssh:${cfg.host}`
+      : null);
+
 const historyFileFor = (cfg) => {
-  const key =
-    cfg &&
-    (cfg.mode === 'password'
-      ? accountKey(cfg)
-      : cfg.host && cfg.host !== SSH_HOST
-        ? `ssh:${cfg.host}`
-        : null);
+  const key = targetKeyOf(cfg);
   return key ? join(DATA_DIR, `history-${createHash('sha1').update(key).digest('hex').slice(0, 12)}.jsonl`) : HISTORY_DEFAULT;
 };
+
+/* ---------- 离线监控代理 ---------- */
+
+const agentKey = () => targetKeyOf(active) || 'default';
+
+const agentEntry = () => {
+  const key = agentKey();
+  return { key, ...(agentTargets[key] || {}) };
+};
+
+const freshAgentRuntime = () => ({
+  enabled: false,
+  installed: false,
+  healthy: false,
+  fallback: false,
+  error: null,
+  health: null,
+  watch: null,
+  version: null,
+  lastSyncAt: 0,
+  retryAt: 0,
+  restartAt: 0,
+  versionCheckedAt: 0,
+});
+
+async function loadAgentConfigs() {
+  try {
+    const raw = JSON.parse(await readFile(AGENT_FILE, 'utf8'));
+    if (raw && raw.targets && typeof raw.targets === 'object') agentTargets = raw.targets;
+  } catch {}
+}
+
+async function saveAgentConfigs() {
+  await mkdir(DATA_DIR, { recursive: true });
+  const tmp = `${AGENT_FILE}.tmp`;
+  try {
+    await writeFile(tmp, JSON.stringify({ targets: agentTargets }, null, 2) + '\n', { mode: 0o600 });
+    await rename(tmp, AGENT_FILE);
+  } finally {
+    await unlink(tmp).catch(() => {});
+  }
+}
+
+async function loadAgentCursor() {
+  const key = agentKey();
+  agentCursor = { seq: 0, t: 0 };
+  agentRuntime = { ...freshAgentRuntime(), enabled: Boolean(agentEntry().enabled) };
+  try {
+    const raw = JSON.parse(await readFile(AGENT_CURSOR_FILE, 'utf8'));
+    const saved = raw && raw[key];
+    if (saved && Number.isFinite(saved.seq) && Number.isFinite(saved.t)) {
+      agentCursor = { seq: saved.seq, t: saved.t };
+    }
+  } catch {}
+}
+
+async function saveAgentCursor() {
+  const key = agentKey();
+  let raw = {};
+  try {
+    raw = JSON.parse(await readFile(AGENT_CURSOR_FILE, 'utf8')) || {};
+  } catch {}
+  raw[key] = agentCursor;
+  await mkdir(DATA_DIR, { recursive: true });
+  const tmp = `${AGENT_CURSOR_FILE}.tmp`;
+  try {
+    await writeFile(tmp, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600 });
+    await rename(tmp, AGENT_CURSOR_FILE);
+  } finally {
+    await unlink(tmp).catch(() => {});
+  }
+}
+
+function rememberAgentWatch(watch) {
+  const key = agentKey();
+  const entry = agentTargets[key];
+  if (!entry || !entry.enabled) return;
+  agentTargets[key] = {
+    ...entry,
+    watch: watch
+      ? { cards: watch.cards, minFreeGb: watch.minFreeGb, createdAt: watch.createdAt || Date.now() }
+      : null,
+  };
+  void saveAgentConfigs();
+}
+
+// A watch is per target once the agent owns it. Switching targets must not
+// silently arm the new target's agent with the previous target's watch.
+function adoptAgentWatch() {
+  const entry = agentEntry();
+  if (!entry.enabled) return;
+  notifier.setWatch(entry.watch || null);
+}
+
+function agentStateView() {  const entry = agentEntry();
+  return {
+    enabled: Boolean(entry.enabled),
+    dataDir: entry.dataDir || null,
+    installed: agentRuntime.installed,
+    healthy: agentRuntime.healthy,
+    fallback: agentRuntime.fallback,
+    error: agentRuntime.error,
+    health: agentRuntime.health,
+    watch: agentRuntime.watch,
+    version: agentRuntime.version,
+    lastSyncAt: agentRuntime.lastSyncAt || null,
+  };
+}
 
 const errorWithStatus = (status, message) => {
   const e = new Error(message);
@@ -579,6 +708,8 @@ async function resetForTarget(file) {
   lastError = null;
   lastGoodAt = null;
   historyFile = file;
+  await loadAgentCursor();
+  adoptAgentWatch();
   await historyStore.use(file);
 }
 
@@ -611,7 +742,7 @@ function errorSnapshot() {
   };
 }
 
-async function sample(gen) {
+async function sampleDirect(gen) {
   const out = await runRemote(SAMPLE_SCRIPT);
   if (gen !== generation) return;
   const parts = splitSections(out);
@@ -705,12 +836,283 @@ async function sample(gen) {
   };
   lastError = null;
   lastGoodAt = now;
-  try { notifier.onSample(snapshot, gen); } catch {}
-  if (!stopping && !cudaPending) cudaTask = ensureCuda(gen);
+  if (!agentEntry().enabled) {
+    try { notifier.onSample(snapshot, gen); } catch {}
+    if (!stopping && !cudaPending) cudaTask = ensureCuda(gen);
+  }
+}
+
+function markAgentDown(err) {
+  const message = String((err && err.message) || err || '离线监控不可用').split('\n')[0].slice(0, 200);
+  agentRuntime.healthy = false;
+  agentRuntime.fallback = true;
+  agentRuntime.error = message;
+  agentRuntime.lastSyncAt = agentRuntime.lastSyncAt || null;
+  if (!agentRuntime.retryAt || Date.now() >= agentRuntime.retryAt) {
+    agentRuntime.retryAt = Date.now() + (message.includes('尚未') || message.includes('同步') ? 1500 : 30000);
+  }
+}
+
+async function ingestAgentRows(gen, payload) {
+  const file = historyFile;
+  let lastT = historyStore.lastT();
+  let added = 0;
+  for (const row of payload.rows || []) {
+    if (!row || !Number.isFinite(row.t) || !Array.isArray(row.util)) continue;
+    if (row.t <= lastT) {
+      agentCursor = { seq: Math.max(agentCursor.seq, row.seq || 0), t: Math.max(agentCursor.t, row.t) };
+      continue;
+    }
+    const clean = {
+      t: row.t,
+      util: row.util,
+      mem: row.mem || [],
+      temp: row.temp || [],
+      taskMem: row.taskMem || [],
+    };
+    historyStore.append(clean);
+    if (gen !== generation) return added;
+    // Capture the file before the await: a switch during the write must not redirect this row.
+    await historyStore.persist(clean, file);
+    lastT = row.t;
+    agentCursor = { seq: row.seq || agentCursor.seq, t: row.t };
+    added += 1;
+  }
+  if (added) historyStore.trim(Date.now());
+  return added;
+}
+
+async function pushAgentConfig({ armNow = false } = {}) {
+  const entry = agentEntry();
+  if (!entry.enabled) return;
+  const view = notifier.view();
+  const secrets = notifier.secrets();
+  const watch = view.watch
+    ? { cards: view.watch.cards, min_free_gb: view.watch.minFreeGb, rule: { ...view.rule } }
+    : null;
+  await agentClient.setConfig(runRemote, {
+    rev: Date.now(),
+    client_id: CLIENT_ID,
+    label: targetLabel(),
+    interval_ms: pollMs,
+    retain_ms: RETAIN_MS,
+    max_bytes: entry.maxBytes || agentClient.maxBytesFor(0),
+    watch,
+  });
+  await agentClient.setSecrets(runRemote, {
+    spt: secrets.spt,
+    serverchanKey: secrets.serverchanKey,
+  });
+  if (armNow && view.watch) {
+    await agentClient.arm(runRemote, watch);
+  }
+}
+
+async function sampleViaAgent(gen) {
+  const entry = agentEntry();
+  if (!entry.enabled) throw new Error('离线监控未启用');
+  if (Date.now() < agentRuntime.retryAt) throw new Error(agentRuntime.error || '离线监控正在重试');
+
+  if (!agentRuntime.versionCheckedAt || Date.now() - agentRuntime.versionCheckedAt > 300000) {
+    const update = await agentClient.ensureVersion(runRemote);
+    agentRuntime.versionCheckedAt = Date.now();
+    agentRuntime.version = agentClient.AGENT_VERSION;
+    agentRuntime.installed = true;
+    if (update.uploaded) {
+      await pushAgentConfig({ armNow: Boolean(notifier.view().watch) });
+    }
+  }
+
+  let payload = null;
+  for (let page = 0; page < 20; page += 1) {
+    const options = agentCursor.seq
+      ? { after: agentCursor.seq }
+      : agentCursor.t
+        ? { since: agentCursor.t }
+        : { after: 0 };
+    payload = await agentClient.sync(runRemote, options);
+    if (Number.isFinite(payload.latest_seq) && payload.latest_seq < agentCursor.seq) {
+      // The agent database was rebuilt or reinstalled: restart from the last local timestamp.
+      agentCursor = { seq: 0, t: historyStore.lastT() };
+      continue;
+    }
+    await ingestAgentRows(gen, payload);
+    if ((payload.rows || []).length < 2000) break;
+  }
+
+  if (gen !== generation) return;
+
+  const health = payload.health || {};
+  const interval = Number(health.interval_ms) || pollMs;
+  const lastSample = Number(health.last_sample_t) || 0;
+  if (lastSample && Date.now() - lastSample > Math.max(3 * interval, 15000)) {
+    if (Date.now() > (agentRuntime.restartAt || 0)) {
+      agentRuntime.restartAt = Date.now() + 60000;
+      void agentClient.restart(runRemote).catch(() => {});
+    }
+    throw new Error('离线监控采样已停止');
+  }
+
+  if (payload.snapshot) {
+    snapshot = {
+      ...payload.snapshot,
+      target: targetLabel(),
+      pollMs,
+      error: null,
+    };
+    cudaVersion = payload.snapshot.cuda || cudaVersion;
+    loginUser = payload.snapshot.loginUser || loginUser;
+    lastError = null;
+    lastGoodAt = payload.snapshot.sampledAt || Date.now();
+  } else if (!snapshot) {
+    snapshot = errorSnapshot();
+    lastError = '离线监控正在同步…';
+    throw new Error('离线监控尚未产生快照');
+  }
+
+  agentRuntime.enabled = true;
+  agentRuntime.installed = true;
+  agentRuntime.healthy = true;
+  agentRuntime.fallback = false;
+  agentRuntime.error = null;
+  agentRuntime.retryAt = 0;
+  agentRuntime.health = health;
+  agentRuntime.watch = payload.watch || null;
+  agentRuntime.version = payload.agent?.version || agentRuntime.version;
+  agentRuntime.lastSyncAt = Date.now();
+  await saveAgentCursor();
+
+  if (Number(health.interval_ms) && Number(health.interval_ms) !== pollMs) {
+    void pushAgentConfig().catch(() => {});
+  }
+
+  if (payload.watch && payload.watch.state === 'ended') {
+    if (notifier.view().watch) await notifier.cancelWatch();
+    rememberAgentWatch(null);
+  } else if (payload.watch && payload.watch.state === 'disarmed' && notifier.view().watch) {
+    // The agent DB was rebuilt (reinstall/purge) but the client still has an armed watch.
+    try {
+      await pushAgentConfig({ armNow: true });
+      agentRuntime.watch = { ...payload.watch, state: 'armed' };
+    } catch {}
+  }
+}
+
+async function sample(gen) {
+  if (!agentEntry().enabled) return sampleDirect(gen);
+  try {
+    await sampleViaAgent(gen);
+    return;
+  } catch (err) {
+    if (gen !== generation) return;
+    markAgentDown(err);
+  }
+  await sampleDirect(gen);
 }
 
 function schedulePoll(delay) {
   if (!stopping) pollTimer = setTimeout(() => { sampling = loop(); }, delay);
+}
+
+async function enableAgent(input = {}) {
+  if (!currentTarget()) throw errorWithStatus(400, '请先连接一台服务器');
+  let pre;
+  try {
+    pre = await agentClient.preflight(runRemote);
+  } catch (err) {
+    throw errorWithStatus(502, `无法探测 target：${String(err.message || err).slice(0, 160)}`);
+  }
+  if (!pre.python) throw errorWithStatus(502, 'target 上没有可用的 python3');
+  const [major, minor] = pre.python.split('.').map(Number);
+  if (!(major > 3 || (major === 3 && minor >= 8))) {
+    throw errorWithStatus(502, `target 的 Python 是 ${pre.python}，需要 3.8 或更高`);
+  }
+  if (!/^(running|degraded|starting)$/.test(String(pre.systemd || '').trim())) {
+    throw errorWithStatus(502, 'target 上没有可用的 systemd --user，无法常驻离线监控');
+  }
+  const dataDir = String(input.dataDir || pre.suggestedDataDir || pre.defaultDataDir || '').trim();
+  if (!dataDir.startsWith('/')) throw errorWithStatus(400, '数据目录必须是绝对路径');
+  const disk = (pre.candidates || []).find((candidate) =>
+    dataDir === candidate.path || dataDir.startsWith(candidate.path.replace(/\/\.gpu-monitor-agent$/, '') + '/'),
+  ) || (pre.candidates || [])[0];
+  if (disk && disk.freeKb * 1024 < 512 * 1024 * 1024) {
+    throw errorWithStatus(400, `数据目录所在磁盘只剩 ${(disk.freeKb / 1024 / 1024).toFixed(1)} GB，至少需要 512 MB`);
+  }
+  const maxBytes = agentClient.maxBytesFor(disk ? disk.freeKb : 0);
+
+  let result;
+  try {
+    result = await agentClient.install(runRemote, {
+      dataDir,
+      label: targetLabel(),
+      intervalMs: pollMs,
+      maxBytes,
+      tryLinger: true,
+    });
+  } catch (err) {
+    throw errorWithStatus(502, `安装离线监控失败：${String(err.message || err).slice(0, 200)}`);
+  }
+
+  const key = agentKey();
+  agentTargets[key] = {
+    enabled: true,
+    dataDir: result.data_dir || dataDir,
+    maxBytes,
+    installedAt: Date.now(),
+    version: result.version || agentClient.AGENT_VERSION,
+    label: targetLabel(),
+  };
+  await saveAgentConfigs();
+  agentRuntime = {
+    ...freshAgentRuntime(),
+    enabled: true,
+    installed: true,
+    version: result.version || agentClient.AGENT_VERSION,
+  };
+  rememberAgentWatch(notifier.view().watch);
+  if (!agentCursor.seq && !agentCursor.t) {
+    agentCursor = { seq: 0, t: historyStore.lastT() };
+  }
+  try {
+    await pushAgentConfig({ armNow: Boolean(notifier.view().watch) });
+  } catch (err) {
+    agentRuntime.error = `配置下发失败：${String(err.message || err).slice(0, 160)}`;
+  }
+  return { ok: true, linger: String(result.linger || pre.linger || '').replace(/^Linger=/, ''), ...agentStateView() };
+}
+
+async function disableAgent() {
+  const key = agentKey();
+  const entry = agentTargets[key];
+  try {
+    await agentClient.disable(runRemote);
+  } catch {}
+  if (entry) {
+    agentTargets[key] = { ...entry, enabled: false };
+    await saveAgentConfigs();
+  }
+  agentRuntime = { ...freshAgentRuntime(), enabled: false };
+  return { ok: true, ...agentStateView() };
+}
+
+async function uninstallAgent(input = {}) {
+  const key = agentKey();
+  const entry = agentTargets[key];
+  let result = null;
+  try {
+    result = await agentClient.uninstall(runRemote, {
+      purge: input.purge !== false,
+      dataDir: entry && entry.dataDir ? entry.dataDir : null,
+    });
+  } catch (err) {
+    throw errorWithStatus(502, `移除离线监控失败：${String(err.message || err).slice(0, 200)}`);
+  }
+  delete agentTargets[key];
+  await saveAgentConfigs();
+  agentCursor = { seq: 0, t: 0 };
+  await saveAgentCursor();
+  agentRuntime = freshAgentRuntime();
+  return { ok: true, purged: result && result.purged ? result.purged : null, ...agentStateView() };
 }
 
 async function loop() {
@@ -911,6 +1313,11 @@ function applyPollMs(ms) {
   pollMs = ms;
   historyStore.setPollMs(ms);
   notifier.setPollMs(ms);
+  if (agentEntry().enabled && currentTarget()) {
+    void pushAgentConfig().catch((err) => {
+      agentRuntime.error = `配置下发失败：${String(err.message || err).slice(0, 160)}`;
+    });
+  }
 }
 
 async function loadSettings() {
@@ -937,11 +1344,14 @@ async function saveSettings() {
 /* ---------- 生命周期与共用请求处理 ---------- */
 
 export async function startMonitor() {
+  await loadAgentConfigs();
   await loadSettings();
   applyPollMs(pollMs);
   await loadConnection();
+  await loadAgentCursor();
   await historyStore.use(historyFile);
   await notifier.load();
+  adoptAgentWatch();
   schedulePoll(0);
 }
 
@@ -1013,6 +1423,7 @@ export async function handleRequest(req) {
           saved: savedConfig,
           connection: connectionInfo(),
           notify: notifier.state(),
+          agent: agentStateView(),
         }
       : {
           target: configured ? targetLabel() : null,
@@ -1031,6 +1442,7 @@ export async function handleRequest(req) {
           saved: savedConfig,
           connection: connectionInfo(),
           notify: notifier.state(),
+          agent: agentStateView(),
         };
     return sendJson(snapshot ? 200 : 503, body);
   }
@@ -1085,6 +1497,44 @@ export async function handleRequest(req) {
     return sendJson(405, { error: 'method not allowed' });
   }
 
+  if (url.pathname === '/api/agent') {
+    if (req.method === 'GET') {
+      let preflight = null;
+      if (currentTarget()) {
+        try {
+          preflight = await agentClient.preflight(runRemote);
+        } catch (err) {
+          preflight = { error: String(err.message || err).slice(0, 200) };
+        }
+      }
+      return sendJson(200, {
+        ...agentStateView(),
+        notifyReady: notifier.view().ready,
+        preflight,
+      });
+    }
+    if (req.method === 'POST') {
+      if (!/^application\/json\b/.test(req.headers.get('content-type') || '')) {
+        return sendJson(415, { error: '请使用 application/json' });
+      }
+      try {
+        const input = await readJson(req);
+        const action = String(input.action || '');
+        if (action === 'enable') return sendJson(200, await enableAgent(input));
+        if (action === 'disable') return sendJson(200, await disableAgent());
+        if (action === 'uninstall') return sendJson(200, await uninstallAgent(input));
+        if (action === 'restart') {
+          await agentClient.restart(runRemote);
+          return sendJson(200, { ok: true, ...agentStateView() });
+        }
+        return sendJson(400, { error: '未知的离线监控操作' });
+      } catch (err) {
+        return sendJson(err.status || 500, { error: String(err.message || err) });
+      }
+    }
+    return sendJson(405, { error: 'method not allowed' });
+  }
+
   if (url.pathname === '/api/ssh-hosts') {
     if (req.method !== 'GET') {
       return sendJson(405, { error: 'method not allowed' });
@@ -1101,7 +1551,15 @@ export async function handleRequest(req) {
         return sendJson(415, { error: '请使用 application/json' });
       }
       try {
-        return sendJson(200, await notifier.update(await readJson(req)));
+        const view = await notifier.update(await readJson(req));
+        if (agentEntry().enabled) {
+          try {
+            await pushAgentConfig({ armNow: Boolean(view.watch) });
+          } catch (err) {
+            return sendJson(200, { ...view, agentError: String(err.message || err).slice(0, 200) });
+          }
+        }
+        return sendJson(200, view);
       } catch (err) {
         return sendJson(err.status || 500, { error: String(err.message || err) });
       }
@@ -1111,14 +1569,35 @@ export async function handleRequest(req) {
 
   if (url.pathname === '/api/notify/watch') {
     if (req.method === 'DELETE') {
-      return sendJson(200, await notifier.cancelWatch());
+      const view = await notifier.cancelWatch();
+      if (agentEntry().enabled) {
+        rememberAgentWatch(null);
+        try {
+          await agentClient.disarm(runRemote);
+          agentRuntime.watch = { ...(agentRuntime.watch || {}), state: 'disarmed', qualified: false };
+        } catch (err) {
+          return sendJson(502, { error: `本机已取消，但远端 agent 未能停止蹲守：${String(err.message || err).slice(0, 160)}` });
+        }
+      }
+      return sendJson(200, view);
     }
     if (req.method === 'POST') {
       if (!/^application\/json\b/.test(req.headers.get('content-type') || '')) {
         return sendJson(415, { error: '请使用 application/json' });
       }
       try {
-        return sendJson(200, await notifier.startWatch(await readJson(req)));
+        const view = await notifier.startWatch(await readJson(req));
+        if (agentEntry().enabled) {
+          rememberAgentWatch(view.watch);
+          try {
+            await pushAgentConfig({ armNow: true });
+          } catch (err) {
+            await notifier.cancelWatch();
+            rememberAgentWatch(null);
+            throw errorWithStatus(502, `离线监控未能接管蹲守：${String(err.message || err).slice(0, 180)}`);
+          }
+        }
+        return sendJson(200, view);
       } catch (err) {
         return sendJson(err.status || 500, { error: String(err.message || err) });
       }
@@ -1156,6 +1635,14 @@ export async function handleRequest(req) {
     }
     if (req.method === 'DELETE') {
       try {
+        if (url.searchParams.get('agent') === 'purge' && agentEntry().enabled && currentTarget()) {
+          await agentClient.uninstall(runRemote, {
+            purge: true,
+            dataDir: agentEntry().dataDir || null,
+          }).catch(() => {});
+          delete agentTargets[agentKey()];
+          await saveAgentConfigs();
+        }
         return sendJson(200, await changeConnection(logout));
       } catch (err) {
         return sendJson(err.status || 500, { error: String(err.message || err) });

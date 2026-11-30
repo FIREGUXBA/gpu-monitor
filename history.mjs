@@ -173,6 +173,9 @@ export function createHistoryStore({ dataDir, pollMs = 2000, retainMs = 86400000
       stepMs = ms;
       history.step = ms;
     },
+    lastT() {
+      return history.t.length ? history.t[history.t.length - 1] : 0;
+    },
     window,
     get file() {
       return file;

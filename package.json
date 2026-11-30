@@ -17,7 +17,8 @@
   "scripts": {
     "start": "electron .",
     "dev": "electronmon . server.mjs migrate.mjs windows-updater.mjs",
-    "test": "node --test"
+    "test": "node --test",
+    "test:agent": "python3 -m unittest discover -s agent/tests"
   },
   "electronmon": {
     "patterns": [

@@ -97,7 +97,7 @@ _Avoid_: user, account
 _Avoid_: idle card, free card, 空闲卡
 
 **watch**:
-用户的一次性意图：至少 N 块 **available GPU**，每块可用显存不低于 X GB。它属于当前安装，不属于任何 **target key**；一次 **switch** 不清除它。界面上称为「蹲守」。
+用户的一次性意图：至少 N 块 **available GPU**，每块可用显存不低于 X GB。未启用 **offline mode** 时它属于当前安装，一次 **switch** 不清除它；启用后由每个 **target** 的 **agent** 独立保存，切换 target 不会把蹲守带到另一台机器。界面上称为「蹲守」。
 _Avoid_: subscription, alert, rule, 订阅, 盯盘
 
 **watch window**:
@@ -119,3 +119,36 @@ _Avoid_: webhook, bot, 推送服务
 **SPT**:
 WxPusher 极简推送令牌，以 `SPT_` 开头，是用户级凭据，敏感程度等同密码。
 _Avoid_: token, key, appToken
+## 离线监控
+
+**agent**:
+在 **target** 上以 **login user** 身份常驻的用户级进程，负责采样、缓冲、蹲守判定与推送。它不需要 root，也没有对外监听端口。
+_Avoid_: daemon, service, 服务端, 后端
+
+**offline mode**:
+**agent** 接管采样与推送、客户端可以不在线的运行状态。
+_Avoid_: 后台模式, 远程模式
+
+**agent data dir**:
+**agent** 存放 SQLite 缓冲、快照与健康文件的目录，每个 **target** 独立配置。
+_Avoid_: 缓存目录, 存储路径
+
+**sync**:
+客户端经 SSH 拉取 **agent** 增量样本、最新 **snapshot** 与健康状态的一次调用。
+_Avoid_: poll, 拉取, 同步数据
+
+**replay**:
+客户端重连后，把 **agent** 缓冲中缺失时间段的 **raw sample** 补进本地历史。
+_Avoid_: 补数据, 回填
+
+**fallback sampling**:
+**agent** 不可用时，客户端直连 `nvidia-smi` 只为维持界面的采样；它不参与蹲守，也不推送。
+_Avoid_: 备用采样, 本地采样
+
+**watch generation**:
+一次蹲守意图的代次。改规则或重新 arm 都会开启新代次，旧代次不再推送。
+_Avoid_: 轮次, 版本
+
+**disk guard**:
+**agent data dir** 空间不足时停止落盘、保留内存窗口并继续推送的降级状态。
+_Avoid_: 磁盘保护, 限流

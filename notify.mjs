@@ -429,7 +429,24 @@ export function createNotifier({
     pollStep = ms;
   }
 
-  return { load, stop, resetTarget, markUnknown, onSample, update, startWatch, cancelWatch, test, view, state, setPollMs };
+  function setWatch(watch) {
+    if (!watch) {
+      config = { ...config, watch: null };
+      return;
+    }
+    const cards = pickNumber(watch.cards, 1, 32, true);
+    const minFreeGb = pickNumber(watch.minFreeGb, 0, 1024, false);
+    config = {
+      ...config,
+      watch: { cards, minFreeGb, createdAt: Number(watch.createdAt) || now() },
+    };
+  }
+
+  function secrets() {
+    return { spt: config.spt, serverchanKey: config.serverchanKey, enabled: config.enabled };
+  }
+
+  return { load, stop, resetTarget, markUnknown, onSample, update, startWatch, cancelWatch, setWatch, test, view, state, secrets, setPollMs };
 }
 
 function pickNumber(value, min, max, integer, fallback = undefined) {
