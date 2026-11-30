@@ -392,46 +392,28 @@ body[data-state="stale"] .live .dot { background: var(--warning); }
   left: calc(100% + 8px);
   top: 50%;
   z-index: 20;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 4px 16px;
-  min-width: 184px;
-  padding: 10px 12px;
+  width: 209px;
+  padding: 12px;
   border: 1px solid var(--card-edge);
   border-radius: var(--radius-control);
   background: var(--surface);
   color: var(--text);
-  font-size: 12px;
-  line-height: 18px;
   text-align: left;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: translateY(-50%);
-  transition: opacity 120ms ease;
+  transform-origin: left center;
+  /* FLIP 式入场：从图标一侧的原点翻转、平移并放大到最终位置 */
+  --tip-enter: translateY(-50%) perspective(700px) rotateY(-7deg) translateX(-5px) scale(0.97);
+  --tip-final: translateY(-50%);
+  transform: var(--tip-enter);
+  transition: opacity 120ms ease, transform 160ms var(--ease-out), visibility 160ms;
 }
 :root[data-theme="light"] .rail-stat-tip {
   box-shadow: 0 6px 18px rgb(0 0 0 / 12%); /* taste-skill-ignore: a floating tooltip */
 }
-.rail-stat-tip-head {
-  grid-column: 1 / -1;
-  margin-bottom: 2px;
-  color: var(--faint);
-  font-size: 11px;
-  line-height: 16px;
-}
-.rail-stat-tip-label { color: var(--faint); white-space: nowrap; }
-.rail-stat-tip-value {
-  color: var(--text);
-  font-family: var(--mono);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  white-space: nowrap;
-}
-.rail-stat-tip-value small { color: var(--faint); font-size: 11px; }
 .rail-stat-mini:hover .rail-stat-tip,
-.rail-stat-mini:focus .rail-stat-tip { opacity: 1; visibility: visible; }
+.rail-stat-mini:focus .rail-stat-tip { opacity: 1; visibility: visible; transform: var(--tip-final); }
 [data-rail="collapsed"] .rail-stats { display: none; }
 [data-rail="collapsed"] .rail-stat-mini { display: flex; }
 /* 窗口很矮时 2×2 会顶到下方操作区，统计也让位给图标提示 */
@@ -916,7 +898,12 @@ body[data-state="stale"] .live .dot { background: var(--warning); }
   :root:not([data-window]) .rail-stats { display: none; }
   :root:not([data-window]) .rail-stat-mini { display: flex; flex: none; width: 34px; height: 34px; margin: 0; }
   /* 顶栏在最上方，提示改为向下展开，避免被视口上沿裁掉 */
-  :root:not([data-window]) .rail-stat-tip { top: calc(100% + 8px); transform: none; }
+  :root:not([data-window]) .rail-stat-tip {
+    top: calc(100% + 8px);
+    transform-origin: left top;
+    --tip-enter: perspective(700px) rotateX(-7deg) translateY(-5px) scale(0.97);
+    --tip-final: none;
+  }
   :root:not([data-window]) .rail-link { flex: 0 0 auto; width: auto; min-width: 0; height: 52px; flex-direction: row; gap: 7px; padding: 0 2px; border-radius: 0; }
   :root:not([data-window]) .rail-link .icon { width: 16px; height: 16px; }
   :root:not([data-window]) .rail-link[aria-current="page"]::after { top: auto; bottom: -2px; left: 0; right: 0; width: auto; height: 1px; }

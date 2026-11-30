@@ -526,9 +526,9 @@
       `运行任务 ${tasksText}`,
       `活跃用户 ${usersText}`,
     ];
-    setText($('#tipMem'), memPct == null ? '—' : `${memPct}%`);
-    setText($('#tipMemSub'), memText ? ` · ${memText}` : '');
-    setText($('#tipUtil'), avg == null ? '—' : `${avg}%`);
+    setText($('#tipMem'), memPct == null ? '—' : String(memPct));
+    setText($('#tipMemSub'), memText);
+    setText($('#tipUtil'), avg == null ? '—' : String(avg));
     setText($('#tipTasks'), tasksText);
     setText($('#tipUsers'), usersText);
     $('#railStatsMini').setAttribute('aria-label', `整机概览：${summary.join('，')}`);

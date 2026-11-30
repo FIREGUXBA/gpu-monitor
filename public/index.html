@@ -155,17 +155,27 @@
     </section>
     <div class="rail-stat-mini" id="railStatsMini" role="img" tabindex="0" aria-label="整机概览">
       <svg class="icon" aria-hidden="true"><use href="#i-stats"/></svg>
-      <span class="rail-stat-tip" aria-hidden="true">
-        <span class="rail-stat-tip-head">整机</span>
-        <span class="rail-stat-tip-label">显存</span>
-        <span class="rail-stat-tip-value"><span id="tipMem">—</span><small id="tipMemSub"></small></span>
-        <span class="rail-stat-tip-label">利用率</span>
-        <span class="rail-stat-tip-value" id="tipUtil">—</span>
-        <span class="rail-stat-tip-label">运行任务</span>
-        <span class="rail-stat-tip-value" id="tipTasks">—</span>
-        <span class="rail-stat-tip-label">活跃用户</span>
-        <span class="rail-stat-tip-value" id="tipUsers">—</span>
-      </span>
+      <div class="rail-stat-tip" aria-hidden="true">
+        <p class="rail-stats-title">整机</p>
+        <dl class="rail-stats-grid">
+          <div class="rail-stat">
+            <dt>显存</dt>
+            <dd><span class="rail-stat-value"><span id="tipMem">—</span><small>%</small></span><span class="rail-stat-sub" id="tipMemSub"></span></dd>
+          </div>
+          <div class="rail-stat">
+            <dt>利用率</dt>
+            <dd><span class="rail-stat-value"><span id="tipUtil">—</span><small>%</small></span></dd>
+          </div>
+          <div class="rail-stat">
+            <dt>运行任务</dt>
+            <dd><span class="rail-stat-value"><span id="tipTasks">—</span></span></dd>
+          </div>
+          <div class="rail-stat">
+            <dt>活跃用户</dt>
+            <dd><span class="rail-stat-value"><span id="tipUsers">—</span></span></dd>
+          </div>
+        </dl>
+      </div>
     </div>
     <nav class="rail-nav" aria-label="主导航">
       <a class="rail-link" href="#/" data-nav="overview" aria-label="总览" title="总览">
