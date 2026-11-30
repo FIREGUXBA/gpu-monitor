@@ -43,8 +43,12 @@ _Avoid_: connection, active connection
 _Avoid_: login, reconnect, change target
 
 **login user**:
-用于 SSH 认证的身份，只有 password 模式才知道它。它和 **owner** 是两个不相干的概念。
+用于 SSH 认证的身份，由远端 `id -un` 得出。它和 **owner** 是两个不相干的概念。
 _Avoid_: user, account
+
+**my user**:
+「我的」页用来筛选任务的用户名，默认等于 **login user**；设置里可以手动覆盖。
+_Avoid_: me, 本人
 
 ## 采样
 

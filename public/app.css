@@ -131,7 +131,7 @@ a { color: inherit; text-decoration: none; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .num { font-family: var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 /* 定时刷新的时间与计数不能再随数字宽度抖动 */
-#stamp, #stamp2, .finding, .panel-foot, #notifyLast, .kpi-value, #tasksFinding { font-variant-numeric: tabular-nums; }
+#stamp, #stamp2, #stamp3, .finding, .panel-foot, #notifyLast, .kpi-value, #tasksFinding { font-variant-numeric: tabular-nums; }
 
 /* ---------- shell: sidebar + canvas ---------- */
 /* 只有外壳分叉：macOS 红绿灯在侧栏顶部，Windows 保留 32px 系统标题条 */
@@ -302,7 +302,8 @@ a { color: inherit; text-decoration: none; }
 .title-main { min-width: 0; }
 /* 总览 / 任务两页的页头固定在顶部，内容从它下面滚过 */
 #view-overview > .title-row,
-#view-tasks > .title-row {
+#view-tasks > .title-row,
+#view-mine > .title-row {
   position: sticky;
   top: var(--window-bar-height);
   z-index: 6;
@@ -313,7 +314,8 @@ a { color: inherit; text-decoration: none; }
 }
 /* macOS 无系统标题栏：页头空白处也能拖动窗口、双击缩放，和设置标题一致 */
 [data-window="mac"] #view-overview > .title-row,
-[data-window="mac"] #view-tasks > .title-row {
+[data-window="mac"] #view-tasks > .title-row,
+[data-window="mac"] #view-mine > .title-row {
   app-region: drag;
   -webkit-app-region: drag;
   user-select: none;
@@ -691,6 +693,91 @@ body[data-state="stale"] .live .dot { background: var(--warning); }
 .tasks-panel.full .task-head { min-height: 28px; }
 .tasks-panel.full .task-row { min-height: 48px; }
 .task-list.detail .t-sub { font-family: var(--mono); letter-spacing: -0.01em; }
+
+/* ---------- 我的：任务 + 所在卡状态 ---------- */
+.mine-head, .mine-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px 104px minmax(60px, 160px) 28px;
+  align-items: center;
+  column-gap: 16px;
+}
+.mine-head { min-height: 28px; color: var(--faint); font-size: var(--fs-small); }
+.mine-head .n { text-align: right; }
+.mine-row { min-height: 48px; padding: 4px 0; }
+.mine-row + .mine-row { border-top: 1px solid var(--rule); }
+.mine-row.is-new { animation: row-in 240ms var(--ease-out); }
+.mine-gpus { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.mine-gpu {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: default;
+}
+/* 细节数字收进悬停提示，芯片只留折线和卡号 */
+.mine-gpu::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  padding: 4px 8px;
+  border: 1px solid var(--card-edge);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-small);
+  line-height: 18px;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 120ms ease;
+  pointer-events: none;
+  z-index: 20;
+}
+.mine-gpu:hover::after,
+.mine-gpu:focus-visible::after { opacity: 1; visibility: visible; }
+.mine-spark { flex: none; color: var(--accent); overflow: visible; }
+.mine-groups { display: grid; }
+.mine-group + .mine-group { margin-top: 8px; border-top: 1px solid var(--rule); }
+.mine-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 40px; }
+.mine-group-head h3 { font-size: var(--fs-body); font-weight: 600; }
+.mine-group-meta { color: var(--muted); font-size: var(--fs-small); white-space: nowrap; }
+.mine-task {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px 104px 28px;
+  align-items: center;
+  min-height: 40px;
+  padding: 2px 0 2px 14px;
+  column-gap: 16px;
+}
+.mine-task + .mine-task { border-top: 1px solid var(--rule); }
+.mine-groups .empty { padding: 14px 0 4px; color: var(--faint); font-size: var(--fs-small); }
+.mine-setup { display: grid; justify-items: start; gap: 10px; padding: 16px 0 8px; }
+.mine-setup p { color: var(--faint); font-size: var(--fs-small); line-height: 18px; }
+/* 任务名、卡片芯片和复制按钮挤不下时提前换成上下堆叠 */
+@media (max-width: 860px) {
+  .mine-head { display: none; }
+  .mine-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "task act"
+      "gpus gpus"
+      "mem  eta";
+    row-gap: 6px;
+    column-gap: 12px;
+    padding: 12px 0;
+  }
+  .mine-row .t-main { grid-area: task; }
+  .mine-row > .icon-btn { grid-area: act; justify-self: end; }
+  .mine-row .mine-gpus { grid-area: gpus; }
+  .mine-row .t-mem { grid-area: mem; text-align: left; }
+  .mine-row .t-eta { grid-area: eta; text-align: right; }
+  .mine-task { grid-template-columns: minmax(0, 1fr) 70px 90px 28px; column-gap: 10px; padding-left: 0; }
+}
 .panel-foot { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--rule); color: var(--faint); font-size: var(--fs-small); }
 
 /* ---------- tablet ---------- */
@@ -1107,6 +1194,7 @@ body[data-watch="on"] .nav-dot { display: block; }
   line-height: 18px;
 }
 .setting-row > select,
+.setting-row > input,
 .setting-row > .mode-tabs,
 .setting-row > .switch,
 .setting-row > .secondary-btn { margin-left: auto; }
@@ -1123,6 +1211,20 @@ body[data-watch="on"] .nav-dot { display: block; }
   cursor: pointer;
 }
 .setting-row > select:disabled { opacity: 0.5; cursor: default; }
+.setting-row > input {
+  flex: none;
+  width: 180px;
+  height: var(--control-height);
+  padding: 0 10px;
+  border: 1px solid var(--control);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-small);
+}
+.setting-row > input::placeholder { color: var(--faint); }
+.setting-row > input:disabled { opacity: 0.5; cursor: default; }
 .switch { flex: none; position: relative; display: inline-flex; }
 .switch input {
   position: absolute;

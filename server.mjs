@@ -71,6 +71,8 @@ echo '#APPS'
 printf '%s\\n' "$APPS"
 echo '#PS'
 if [ -n "$PIDS" ]; then LC_ALL=C ps -ww -o pid=,user:32=,etimes=,lstart=,args= -p "$PIDS"; fi
+echo '#USER'
+id -un 2>/dev/null || whoami
 echo '#END'
 `;
 
@@ -89,6 +91,8 @@ let snapshot = null;
 let lastError = null;
 let lastGoodAt = null;
 let cudaVersion = null;
+let loginUser = null;
+let myUser = '';
 let cudaPending = false;
 let stopping = false;
 let pollTimer;
@@ -528,7 +532,7 @@ function splitSections(out) {
   const parts = {};
   let cur = null;
   for (const line of out.split('\n')) {
-    const m = /^#(HOST|UP|GPU|APPS|PS|END)\s*$/.exec(line);
+    const m = /^#(HOST|UP|GPU|APPS|PS|USER|END)\s*$/.exec(line);
     if (m) {
       cur = m[1];
       parts[cur] = [];
@@ -570,6 +574,7 @@ async function resetForTarget(file) {
   generation++;
   notifier.resetTarget(generation);
   cudaVersion = null;
+  loginUser = null;
   snapshot = null;
   lastError = null;
   lastGoodAt = null;
@@ -598,6 +603,7 @@ function errorSnapshot() {
     uptime: null,
     sampledAt: null,
     pollMs,
+    loginUser,
     gpus: [],
     tasks: [],
     users: [],
@@ -661,6 +667,7 @@ async function sample(gen) {
   const host = (parts.HOST || []).map((s) => s.trim()).filter(Boolean).pop() || active.host || SSH_HOST;
   const upSec = parseFloat(((parts.UP || []).join(' ').trim().split(/\s+/))[0]);
   const uptime = Number.isFinite(upSec) ? Math.round(upSec) : null;
+  loginUser = (parts.USER || []).map((s) => s.trim()).filter(Boolean).pop() || null;
 
   const now = Date.now();
   for (const gpu of gpus) {
@@ -690,6 +697,7 @@ async function sample(gen) {
     uptime,
     sampledAt: now,
     pollMs,
+    loginUser,
     gpus,
     tasks,
     users,
@@ -909,14 +917,17 @@ async function loadSettings() {
   try {
     const raw = JSON.parse(await readFile(SETTINGS_FILE, 'utf8'));
     if (POLL_OPTIONS.includes(raw?.pollMs)) pollMs = raw.pollMs;
+    if (typeof raw?.myUser === 'string' && raw.myUser.trim().length <= 64 && !/[\s\0]/.test(raw.myUser.trim())) {
+      myUser = raw.myUser.trim();
+    }
   } catch {}
 }
 
-async function saveSettings(ms) {
+async function saveSettings() {
   await mkdir(DATA_DIR, { recursive: true });
   const tmp = `${SETTINGS_FILE}.tmp`;
   try {
-    await writeFile(tmp, JSON.stringify({ pollMs: ms }, null, 2) + '\n', { mode: 0o600 });
+    await writeFile(tmp, JSON.stringify({ pollMs, myUser }, null, 2) + '\n', { mode: 0o600 });
     await rename(tmp, SETTINGS_FILE);
   } finally {
     await unlink(tmp).catch(() => {});
@@ -998,6 +1009,7 @@ export async function handleRequest(req) {
           lastGoodAt,
           configured,
           mode: active.mode,
+          myUser,
           saved: savedConfig,
           connection: connectionInfo(),
           notify: notifier.state(),
@@ -1012,8 +1024,10 @@ export async function handleRequest(req) {
           history: selectedHistory,
           error: configured ? '正在采样…' : null,
           pollMs,
+          loginUser,
           configured,
           mode: active.mode,
+          myUser,
           saved: savedConfig,
           connection: connectionInfo(),
           notify: notifier.state(),
@@ -1023,7 +1037,7 @@ export async function handleRequest(req) {
 
   if (url.pathname === '/api/settings') {
     if (req.method === 'GET') {
-      return sendJson(200, { pollMs });
+      return sendJson(200, { pollMs, myUser });
     }
     if (req.method === 'PUT') {
       if (!/^application\/json\b/.test(req.headers.get('content-type') || '')) {
@@ -1031,20 +1045,39 @@ export async function handleRequest(req) {
       }
       try {
         const input = await readJson(req);
-        const next = Number(input?.pollMs);
-        if (!POLL_OPTIONS.includes(next)) {
-          return sendJson(400, { error: '刷新频率只能是 1、2 或 5 秒' });
+        let changed = false;
+        let next;
+        if (input?.pollMs !== undefined) {
+          next = Number(input.pollMs);
+          if (!POLL_OPTIONS.includes(next)) {
+            return sendJson(400, { error: '刷新频率只能是 1、2 或 5 秒' });
+          }
         }
-        if (next !== pollMs) {
-          await saveSettings(next);
+        let nextUser;
+        if (input?.myUser !== undefined) {
+          if (typeof input.myUser !== 'string') {
+            return sendJson(400, { error: '用户名格式不正确' });
+          }
+          nextUser = input.myUser.trim();
+          if (nextUser.length > 64 || /[\s\0]/.test(nextUser)) {
+            return sendJson(400, { error: '用户名不能包含空白，最多 64 个字符' });
+          }
+        }
+        if (next !== undefined && next !== pollMs) {
           applyPollMs(next);
+          changed = true;
           // 空闲时立即按新间隔开始下一轮；正在采样则让当前循环用新值排下一次
           if (!sampleBusy && !stopping) {
             clearTimeout(pollTimer);
             schedulePoll(0);
           }
         }
-        return sendJson(200, { pollMs });
+        if (nextUser !== undefined && nextUser !== myUser) {
+          myUser = nextUser;
+          changed = true;
+        }
+        if (changed) await saveSettings();
+        return sendJson(200, { pollMs, myUser });
       } catch (err) {
         return sendJson(err.status || 500, { error: String(err.message || err) });
       }

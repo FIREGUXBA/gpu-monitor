@@ -10,7 +10,8 @@
     paused: false,
     range: 15,
     gpu: null,
-    route: location.hash.startsWith('#/tasks') ? 'tasks' : 'overview',
+    mineView: 'tasks',
+    route: location.hash.startsWith('#/mine') ? 'mine' : location.hash.startsWith('#/tasks') ? 'tasks' : 'overview',
     failed: false,
     cards: new Map(),
     pollMs: 2000,
@@ -726,6 +727,257 @@
     renderTaskList($('#taskListFull'), tasks, true);
   }
 
+  /* ---------- 我的：当前登录账号的任务 ---------- */
+  const mineIdentity = (data) => data.myUser || data.loginUser || null;
+
+  // 同一进程占多张卡时后端会按卡拆成多条，这里按 pid 合回一行
+  function mineRows(data, me) {
+    const byPid = new Map();
+    for (const t of data.tasks) {
+      if (t.user !== me) continue;
+      const row = byPid.get(t.pid);
+      if (!row) {
+        byPid.set(t.pid, {
+          pid: t.pid, title: t.title, sub: t.sub, cmd: t.cmd,
+          elapsed: t.elapsed, memMib: t.memMib, gpus: [t.gpu],
+        });
+      } else {
+        row.memMib += t.memMib;
+        if (!row.gpus.includes(t.gpu)) row.gpus.push(t.gpu);
+      }
+    }
+    return [...byPid.values()]
+      .map((row) => ({ ...row, gpus: row.gpus.sort((a, b) => a - b) }))
+      .sort((a, b) => a.gpus[0] - b.gpus[0] || b.memMib - a.memMib);
+  }
+
+  function gpuChip(g, index) {
+    if (!g) return `GPU ${index}`;
+    const util = g.util == null ? '—' : `${g.util}%`;
+    const temp = g.temp == null ? '—' : `${g.temp}°C`;
+    return `GPU ${index} · ${util} · ${fmt.gbTenth(g.memUsed || 0)}/${fmt.gbTenth(g.memTotal || 0)} GB · ${temp}`;
+  }
+
+  // 微缩折线：无坐标轴、固定 0–100，只画当前选中时段里的利用率
+  function sparkPath(values, w, h) {
+    if (!values?.length) return '';
+    const size = Math.max(1, Math.ceil(values.length / 32));
+    const mean = [];
+    for (let i = 0; i < values.length; i += size) {
+      let sum = 0, seen = 0;
+      for (let k = i; k < Math.min(i + size, values.length); k++) {
+        const v = values[k];
+        if (v != null) { sum += v; seen++; }
+      }
+      mean.push(seen ? sum / seen : null);
+    }
+    const x = (i) => 1 + (i / Math.max(1, mean.length - 1)) * (w - 2);
+    const y = (v) => h - 2 - (Math.min(100, Math.max(0, v)) / 100) * (h - 4);
+    let d = '', pen = false;
+    mean.forEach((v, i) => {
+      if (v == null) { pen = false; return; }
+      d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`;
+      pen = true;
+    });
+    return d;
+  }
+
+  function sparkNode(values, w = 44, h = 16) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    node.setAttribute('class', 'mine-spark');
+    node.setAttribute('width', String(w));
+    node.setAttribute('height', String(h));
+    node.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    node.setAttribute('aria-hidden', 'true');
+    const d = sparkPath(values, w, h);
+    if (d) {
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', d);
+      path.setAttribute('fill', 'none');
+      path.setAttribute('stroke', 'currentColor');
+      path.setAttribute('stroke-width', '1.5');
+      path.setAttribute('stroke-linecap', 'round');
+      path.setAttribute('stroke-linejoin', 'round');
+      node.appendChild(path);
+    }
+    return node;
+  }
+
+  function buildMineRow() {
+    const li = document.createElement('li');
+    li.className = 'mine-row';
+    li.innerHTML = `
+      <span class="t-main"><span class="t-name"></span><span class="t-sub"></span></span>
+      <span class="t-mem num"></span>
+      <span class="t-eta num"></span>
+      <span class="mine-gpus"></span>
+      <button class="icon-btn" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>
+      </button>`;
+    return li;
+  }
+
+  function updateMineRow(li, row, gpus, history) {
+    li.dataset.pid = String(row.pid);
+    const name = li.querySelector('.t-name');
+    setText(name, row.title);
+    name.title = row.title || '';
+    const sub = li.querySelector('.t-sub');
+    setText(sub, `#${row.pid} · ${row.sub}`);
+    sub.title = row.cmd;
+    setText(li.querySelector('.t-mem'), memoryAmount(row.memMib));
+    setText(li.querySelector('.t-eta'), fmt.dur(row.elapsed));
+    const wrap = li.querySelector('.mine-gpus');
+    wrap.textContent = '';
+    row.gpus.forEach((index) => {
+      const pos = gpus.findIndex((g) => g.index === index);
+      const chip = document.createElement('span');
+      chip.className = 'mine-gpu';
+      chip.tabIndex = 0;
+      chip.setAttribute('aria-label', `${gpuChip(gpus[pos], index)}，最近利用率走势`);
+      chip.dataset.tip = gpuChip(gpus[pos], index);
+      chip.appendChild(sparkNode(history?.util?.[pos]));
+      wrap.appendChild(chip);
+    });
+    const btn = li.querySelector('.icon-btn');
+    btn.dataset.copyPid = String(row.pid);
+    btn.setAttribute('aria-label', `复制 PID ${row.pid} 的完整命令`);
+    btn.title = '复制完整命令';
+  }
+
+  function renderMineList(rows, emptyText, data) {
+    const ol = $('#mineList');
+    const gpus = data?.gpus || [];
+    const history = data?.history;
+    const map = ol._map || (ol._map = new Map());
+    ol.querySelector(':scope > .empty')?.remove();
+    rows.forEach((row, i) => {
+      let li = map.get(row.pid);
+      if (!li) {
+        li = buildMineRow();
+        li.classList.add('is-new');
+        setTimeout(() => li.classList.remove('is-new'), 320);
+        map.set(row.pid, li);
+      }
+      updateMineRow(li, row, gpus, history);
+      if (ol.children[i] !== li) ol.insertBefore(li, ol.children[i] || null);
+    });
+    const alive = new Set(rows.map((row) => row.pid));
+    for (const [pid, li] of map) {
+      if (!alive.has(pid)) { li.remove(); map.delete(pid); }
+    }
+    if (!rows.length && emptyText) {
+      const empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = emptyText;
+      ol.appendChild(empty);
+    }
+  }
+
+  function gpuMetaText(g) {
+    if (!g) return '';
+    const util = g.util == null ? '—' : `${g.util}%`;
+    const temp = g.temp == null ? '—' : `${g.temp}°C`;
+    return `${util} · ${fmt.gbTenth(g.memUsed || 0)}/${fmt.gbTenth(g.memTotal || 0)} GB · ${temp}`;
+  }
+
+  // 显卡视图：一张卡一组，任务按卡归位；多卡进程在每张卡下各出现一次，显存按卡分开算
+  function renderMineGroups(data, emptyText, me) {
+    const host = $('#mineGroups');
+    host.textContent = '';
+    if (!me) return;
+    const groups = new Map();
+    for (const t of data.tasks) {
+      if (t.user !== me) continue;
+      const list = groups.get(t.gpu);
+      if (list) list.push(t);
+      else groups.set(t.gpu, [t]);
+    }
+    if (!groups.size) {
+      if (emptyText) {
+        const empty = document.createElement('p');
+        empty.className = 'empty';
+        empty.textContent = emptyText;
+        host.appendChild(empty);
+      }
+      return;
+    }
+    const gpus = data.gpus || [];
+    [...groups.keys()].sort((a, b) => a - b).forEach((index) => {
+      const pos = gpus.findIndex((g) => g.index === index);
+      const tasks = groups.get(index).slice().sort((a, b) => b.memMib - a.memMib);
+      const group = document.createElement('section');
+      group.className = 'mine-group';
+      const head = document.createElement('header');
+      head.className = 'mine-group-head';
+      const name = document.createElement('h3');
+      name.textContent = `GPU ${index}`;
+      name.title = gpus[pos]?.name || '';
+      const meta = document.createElement('span');
+      meta.className = 'mine-group-meta num';
+      meta.textContent = gpuMetaText(gpus[pos]);
+      head.append(name, sparkNode(data.history?.util?.[pos], 90, 20), meta);
+      const list = document.createElement('ol');
+      list.className = 'task-list detail mine-tasks';
+      tasks.forEach((t) => {
+        const li = document.createElement('li');
+        li.className = 'mine-task';
+        li.innerHTML = `
+          <span class="t-main"><span class="t-name"></span><span class="t-sub"></span></span>
+          <span class="t-mem num"></span>
+          <span class="t-eta num"></span>
+          <button class="icon-btn" type="button">
+            <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>
+          </button>`;
+        const title = li.querySelector('.t-name');
+        setText(title, t.title);
+        title.title = t.title || '';
+        const sub = li.querySelector('.t-sub');
+        setText(sub, `#${t.pid} · ${t.sub}`);
+        sub.title = t.cmd;
+        setText(li.querySelector('.t-mem'), memoryAmount(t.memMib));
+        setText(li.querySelector('.t-eta'), fmt.dur(t.elapsed));
+        const btn = li.querySelector('.icon-btn');
+        btn.dataset.copyPid = String(t.pid);
+        btn.setAttribute('aria-label', `复制 PID ${t.pid} 的完整命令`);
+        btn.title = '复制完整命令';
+        list.appendChild(li);
+      });
+      group.append(head, list);
+      host.appendChild(group);
+    });
+  }
+
+  function renderMine(data) {
+    const me = mineIdentity(data);
+    const taskMode = state.mineView !== 'gpus';
+    const rows = data.configured !== false && data.sampledAt && me ? mineRows(data, me) : [];
+    const cards = new Set(rows.flatMap((row) => row.gpus)).size;
+    setText($('#mineFinding'), me ? `我的任务 · ${me}` : '我的任务');
+    setText($('#mineTasksCount'), String(rows.length));
+    setText($('#mineGpusCount'), String(cards));
+    $$('#mineTabs [data-mine-view]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.mineView === state.mineView));
+    });
+    $('#mineHead').hidden = !taskMode;
+    $('#mineList').hidden = !taskMode;
+    $('#mineGroups').hidden = taskMode;
+    $('#mineSetup').hidden = !(data.configured !== false && data.sampledAt && !me);
+    const emptyText = data.configured === false
+      ? '尚未选择服务器，点左下角的钥匙图标登录。'
+      : !data.sampledAt
+        ? '正在采样…'
+        : !me
+          ? ''
+          : rows.length ? '' : `当前没有 ${me} 的任务。`;
+    if (taskMode) renderMineList(rows, emptyText, data);
+    else renderMineGroups(data, emptyText, me);
+    $('#mineFoot').hidden = !me || data.configured === false || !data.sampledAt;
+    setText($('#mineFoot'), rows.length
+      ? `共 ${rows.length} 个任务 · 分布在 ${cards} 张卡 · 合计 ${fmt.gbSum(rows)} GB 显存 · 最久 ${fmt.dur(Math.max(...rows.map((row) => row.elapsed || 0)))}`
+      : '共 0 个任务');
+  }
+
   function hostLabel() {
     return state.data?.host || state.data?.target || '服务器';
   }
@@ -734,7 +986,7 @@
     const label = state.data?.host || state.data?.target;
     const title = document.documentElement.dataset.settings === 'open'
       ? '设置 · GPU Monitor'
-      : state.route === 'tasks' ? '任务 · GPU 监控' : label ? `GPU 监控 · ${label}` : 'GPU 监控';
+      : state.route === 'tasks' ? '任务 · GPU 监控' : state.route === 'mine' ? '我的 · GPU 监控' : label ? `GPU 监控 · ${label}` : 'GPU 监控';
     document.title = title;
     setText($('#windowTitle'), title);
   }
@@ -773,6 +1025,7 @@
             : `更新于 ${fmt.clock(d.sampledAt)}`;
     setText($('#stamp'), text);
     setText($('#stamp2'), text);
+    setText($('#stamp3'), text);
     document.body.classList.toggle('paused', state.paused);
     document.body.dataset.state = unconfigured
       ? 'unconfigured'
@@ -814,6 +1067,7 @@
     renderUsers(data);
     renderMachine(data);
     renderTasksView(data);
+    renderMine(data);
     drawSparks(data, refreshCharts);
     if (!gpuDetail.hidden && (refreshCharts || !detailCharts.some((el) => el._hovered))) drawDetail();
   }
@@ -1004,13 +1258,14 @@
 
   function applyRoute() {
     closeDetail(false);
-    state.route = location.hash.startsWith('#/tasks') ? 'tasks' : 'overview';
+    state.route = location.hash.startsWith('#/mine') ? 'mine' : location.hash.startsWith('#/tasks') ? 'tasks' : 'overview';
     const tv = $('#view-tasks');
     const notice = $('#notice');
     overviewView.hidden = state.route !== 'overview';
     tv.hidden = state.route !== 'tasks';
+    $('#view-mine').hidden = state.route !== 'mine';
     // the active view's h1 is first in DOM order, so headline probes and screen readers meet it first
-    notice.after(state.route === 'tasks' ? tv : overviewView);
+    notice.after(state.route === 'tasks' ? tv : state.route === 'mine' ? $('#view-mine') : overviewView);
     $$('[data-nav]').forEach((a) => {
       const on = a.dataset.nav === state.route;
       if (on) a.setAttribute('aria-current', 'page');
@@ -1130,6 +1385,7 @@
   const settingsBack = $('#settingsBack');
   const setPoll = $('#setPoll');
   const pollNote = $('#pollNote');
+  const setMyUser = $('#setMyUser');
   const setAutostart = $('#setAutostart');
   const setCloseBehavior = $('#setCloseBehavior');
   const generalNote = $('#generalNote');
@@ -1148,6 +1404,7 @@
   let settingsOpener = null;
   let appInfo = null;
   let currentPollMs = 2000;
+  let currentMyUser = '';
   let savedStampTimer = null;
 
   function hideSaved() {
@@ -1255,6 +1512,8 @@
       state.pollMs = body.pollMs;
       setPoll.value = String(currentPollMs);
       setText(pollNote, `当前生效：${currentPollMs / 1000} 秒`);
+      currentMyUser = typeof body.myUser === 'string' ? body.myUser : '';
+      setMyUser.value = currentMyUser;
       generalError.hidden = true;
     } catch (err) {
       showGeneralError(String(err.message || err));
@@ -1296,6 +1555,34 @@
     }
   }
 
+  async function saveMyUser() {
+    const value = setMyUser.value.trim();
+    setMyUser.disabled = true;
+    generalError.hidden = true;
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ myUser: value }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `保存失败（${res.status}）`);
+      currentMyUser = typeof body.myUser === 'string' ? body.myUser : '';
+      setMyUser.value = currentMyUser;
+      if (state.data) {
+        state.data.myUser = currentMyUser;
+        render(state.data);
+      }
+      live(currentMyUser ? `「我的」页按 ${currentMyUser} 筛选任务` : '「我的」页改用 SSH 登录名');
+      showSaved();
+    } catch (err) {
+      setMyUser.value = currentMyUser;
+      showGeneralError(String(err.message || err));
+    } finally {
+      setMyUser.disabled = false;
+    }
+  }
+
   async function changeAutoStart(enabled) {
     setAutostart.disabled = true;
     generalError.hidden = true;
@@ -1332,6 +1619,7 @@
   }
 
   setPoll.addEventListener('change', () => { void savePoll(Number(setPoll.value)); });
+  setMyUser.addEventListener('change', () => { void saveMyUser(); });
   setAutostart.addEventListener('change', () => { void changeAutoStart(setAutostart.checked); });
   setCloseBehavior.addEventListener('change', () => { void changeCloseBehavior(setCloseBehavior.value); });
 
@@ -1340,6 +1628,10 @@
     generalError.hidden = true;
     try {
       await savePoll(2000, { confirmCost: false });
+      if (setMyUser.value) {
+        setMyUser.value = '';
+        await saveMyUser();
+      }
       if (appInfo?.packaged) {
         setAutostart.checked = false;
         await changeAutoStart(false);
@@ -1842,6 +2134,17 @@
   });
 
   $('#notifyBtn').addEventListener('click', () => openSettings('notify'));
+  $('#mineSetupBtn').addEventListener('click', () => {
+    openSettings('general');
+    requestAnimationFrame(() => $('#setMyUser')?.focus());
+  });
+  $$('#mineTabs [data-mine-view]').forEach((btn) => btn.addEventListener('click', () => {
+    const next = btn.dataset.mineView === 'gpus' ? 'gpus' : 'tasks';
+    if (state.mineView === next) return;
+    state.mineView = next;
+    if (state.data) render(state.data);
+    live(next === 'gpus' ? '已切换到显卡视图' : '已切换到任务视图');
+  }));
   channelTabs.forEach((b) => b.addEventListener('click', () => {
     setNotifyChannel(b.dataset.channel);
     autoSaveNotify();
@@ -1913,9 +2216,9 @@
       if (document.documentElement.dataset.os === 'mac') return;
       e.preventDefault();
       void fetchState();
-    } else if (e.key === '1' || e.key === '2') {
+    } else if (e.key === '1' || e.key === '2' || e.key === '3') {
       e.preventDefault();
-      location.hash = e.key === '1' ? '#/' : '#/tasks';
+      location.hash = e.key === '1' ? '#/' : e.key === '2' ? '#/tasks' : '#/mine';
     }
   });
   window.addEventListener('resize', () => { if (state.data) drawSparks(state.data); });

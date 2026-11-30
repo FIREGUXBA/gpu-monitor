@@ -45,7 +45,7 @@ const host = target === 'beta' ? 'beta-host' : 'alpha-host';
 process.stdout.write(
   '#HOST\\n' + host + '\\n#UP\\n1000.5 0.0\\n#GPU\\n' +
   '0, Fake GPU, GPU-' + target + ', 10, 1024, 8192, 40, 55, 100, 1200, Disabled, 550.10\\n' +
-  '#APPS\\n\\n#PS\\n\\n#END\\n',
+  '#APPS\\n\\n#PS\\n\\n#USER\\nalice\\n#END\\n',
 );
 `);
   await chmod(fakeSsh, 0o755);
@@ -80,6 +80,7 @@ process.stdout.write(
   });
   assert.equal(first.target, 'alpha');
   assert.equal(first.host, 'alpha-host');
+  assert.equal(first.loginUser, 'alice');
 
   const alphaHistory = join(dir, `history-${createHash('sha1').update('ssh:alpha').digest('hex').slice(0, 12)}.jsonl`);
   const alphaLines = (await readFile(alphaHistory, 'utf8')).trim().split('\n').length;
