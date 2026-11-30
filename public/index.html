@@ -196,6 +196,11 @@
       </a>
     </nav>
     <div class="rail-bottom">
+      <button id="agentBtn" class="rail-link rail-btn" type="button" aria-haspopup="dialog" aria-label="离线监控" title="离线监控">
+        <svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>
+        <span class="rail-label">离线监控</span>
+        <span class="rail-dot" id="agentRailDot" hidden></span>
+      </button>
       <button id="notifyBtn" class="rail-link rail-btn" type="button" aria-haspopup="dialog" aria-label="通知设置" title="通知设置">
         <svg class="icon" aria-hidden="true"><use id="notifyIcon" href="#i-bell"/></svg>
         <span class="rail-label" id="notifyLabel">通知</span>
@@ -225,7 +230,6 @@
           <h1 id="scope">正在连接…</h1>
         </div>
         <div class="stamp-box">
-          <span class="agent-pill" id="agentPill" hidden></span>
           <span class="live"><span class="dot" id="liveDot" aria-hidden="true"></span><span id="stamp">正在连接…</span></span>
         </div>
       </header>

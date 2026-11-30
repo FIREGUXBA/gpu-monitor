@@ -1079,12 +1079,12 @@ body[data-state="stale"] .live .dot { background: var(--warning); }
 
 /* 蹲守：进行中从实心切到描边活口，图标扫掠、圆点呼吸 */
 .watch-btn .icon { flex: none; width: 16px; height: 16px; }
-body[data-watch="on"] .watch-btn { background: none; color: var(--text); box-shadow: inset 0 0 0 1px var(--control); }
-body[data-watch="on"] .watch-btn:hover:not(:disabled) { opacity: 1; background: var(--hover); }
+body[data-watch="on"] .watch-btn { border-color: var(--control); background: none; color: var(--text); }
+body[data-watch="on"] .watch-btn:hover:not(:disabled) { opacity: 1; border-color: var(--faint); background: var(--hover); }
 body[data-watch="on"] .watch-btn .icon,
 body[data-watch="on"] .rail-btn#notifyBtn .icon,
 body[data-watch="on"] .settings-nav-item[data-section="notify"] .icon { color: var(--accent); animation: radar-sweep 2.4s linear infinite; }
-body[data-watch="on"] .rail-dot,
+body[data-watch="on"] .rail-btn#notifyBtn .rail-dot,
 body[data-watch="on"] .nav-dot { animation: watch-pulse 1.6s ease-in-out infinite; }
 @keyframes radar-sweep { to { transform: rotate(360deg); } }
 @keyframes watch-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
@@ -1212,30 +1212,7 @@ body[data-watch="on"] .settings-nav-item[data-section="notify"] .nav-dot { displ
 #agentNavDot[data-state="error"] { background: var(--warning); }
 [data-rail="collapsed"] .settings-nav-item .nav-dot { display: none; }
 
-.agent-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  color: var(--muted);
-  font-size: var(--fs-small);
-  white-space: nowrap;
-}
-.agent-pill[hidden] { display: none; }
-.agent-pill::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--faint);
-}
-.agent-pill[data-state="running"]::before { background: var(--accent); }
-.agent-pill[data-state="error"] { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 40%, var(--line)); }
-.agent-pill[data-state="error"]::before { background: var(--warning); }
-.agent-pill[data-state="fallback"] { color: var(--warning); }
-.agent-pill[data-state="fallback"]::before { background: var(--warning); }
+#agentRailDot[data-state="error"] { background: var(--warning); }
 [data-rail="collapsed"] .settings-back,
 [data-rail="collapsed"] .settings-nav-item { justify-content: center; gap: 0; padding: 0; }
 [data-rail="collapsed"] .settings-back span,

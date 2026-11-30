@@ -1024,29 +1024,22 @@
     btn.setAttribute('aria-label', label);
   }
 
-  function syncAgentPill(agent) {
-    const pill = $('#agentPill');
-    const dot = $('#agentNavDot');
+  function syncAgentStatus(agent) {
+    const dot = $('#agentRailDot');
+    const navDot = $('#agentNavDot');
     const enabled = Boolean(agent?.enabled);
     const healthy = Boolean(agent?.healthy);
     const failed = Boolean(agent?.error) && !healthy;
-    if (pill) {
-      pill.hidden = !enabled;
-      pill.dataset.state = !enabled ? '' : failed ? 'error' : healthy ? 'running' : 'running';
-      setText(pill, !enabled
-        ? ''
-        : failed
-          ? '离线监控中断 · 直连采样'
-          : healthy
-            ? '离线监控运行中'
-            : '离线监控连接中');
-      if (failed && agent.error) pill.title = agent.error;
-      else pill.removeAttribute('title');
-    }
     if (dot) {
+      dot.hidden = !enabled;
       if (enabled && failed) dot.dataset.state = 'error';
       else if (enabled && healthy) dot.dataset.state = 'running';
-      else delete dot.dataset.state;
+      else dot.removeAttribute('data-state');
+    }
+    if (navDot) {
+      if (enabled && failed) navDot.dataset.state = 'error';
+      else if (enabled && healthy) navDot.dataset.state = 'running';
+      else navDot.removeAttribute('data-state');
     }
   }
 
@@ -1091,7 +1084,7 @@
     renderStamp();
     syncTitle();
     syncNotifyButton(data.notify);
-    syncAgentPill(data.agent);
+    syncAgentStatus(data.agent);
     syncAgentPanelLive(data.agent);
     const overview = state.route === 'overview';
     if (overview) {
@@ -2182,6 +2175,7 @@
     });
   });
 
+  $('#agentBtn').addEventListener('click', () => openSettings('agent'));
   $('#notifyBtn').addEventListener('click', () => openSettings('notify'));
   $('#mineSetupBtn').addEventListener('click', () => {
     openSettings('general');
@@ -2259,7 +2253,6 @@
       disarmed: '未蹲守',
     };
     if (v.watch?.state) parts.push(labels[v.watch.state] || v.watch.state);
-    if (v.watch?.state === 'armed' && v.watch.ratio != null) parts.push(`窗口 ${(v.watch.ratio * 100).toFixed(0)}%`);
     if (v.watch?.last_push_t) parts.push(`上次推送 ${fmt.clock(v.watch.last_push_t)}`);
     return parts.join(' · ');
   }
