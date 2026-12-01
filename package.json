@@ -1,6 +1,6 @@
 {
   "name": "gpu-monitor",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "dependencies": {
     "electron-updater": "6.8.11",
