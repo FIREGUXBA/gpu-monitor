@@ -317,11 +317,12 @@ WantedBy=default.target
 ### 7.2 历史合并
 
 - 客户端为每个 target 保存 `agent-cursor.json`：`{ seq, t }`。
-- 每轮追加规则：
-  - `row.t > lastT` 才写入（去重）；
-  - `latest_seq < cursor.seq`（agent 重装/重建库）→ 重置游标，改用 `--since lastT`；
-  - 单轮最多 5000 行，未追平则连续拉取，最多 20 页。
-- `history.jsonl` 行新增可选 `interval_ms`；旧行缺省按全局 `step`。图表本身按时间戳绘制，混合间隔不需要改写历史。
+- 增量同步：`sync --after cursor.seq`，按 seq 追加。
+- **空洞回填**：启动后首次同步前检查本地历史；若存在 >5 分钟的空洞，先用 `sync --after 0 --limit 1` 读 agent 的 `oldest_t` / `latest_t`，覆盖该区间时把游标退到空洞起点，再按 `--since gap.from` 拉取。
+- 合并规则：返回行若全部晚于本地最新样本则追加；否则在内存里按时间戳取并集、排序、去重后整文件重写（`mergeInMemory` + `writeAll`）。**不再丢弃 `t <= lastT` 的行**——这正是隔夜后看不到昨晚数据的原因。
+- `latest_seq < cursor.seq`（agent 重装/重建库）→ 游标退到本地最老样本前重新拉取并合并，而不是从最新样本开始跳过。
+- 游标初始化：首次启用/接管时用本地最老样本，而不是最新样本，避免把 backlog 挡在门外。
+- `sync` 响应新增 `oldest_t` / `latest_t`，供空洞覆盖判断。
 - 空档判定：`now - lastT > 3 * interval_ms` 时，在窗口响应里带 `gap` 标记；前端画断点，不插值。
 - alter target（`switch`）沿用现有 `resetForTarget`，游标按 target key 隔离。
 

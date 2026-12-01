@@ -172,6 +172,7 @@ const freshAgentRuntime = () => ({
   restartAt: 0,
   versionCheckedAt: 0,
   versionStale: false,
+  backfillChecked: false,
   channels: { hasSpt: false, hasServerchan: false },
   config: null,
   adopted: false,
@@ -996,29 +997,48 @@ function markAgentDown(err) {
 
 async function ingestAgentRows(gen, payload) {
   const file = historyFile;
-  let lastT = historyStore.lastT();
-  let added = 0;
+  const incoming = [];
+  let maxSeq = agentCursor.seq;
+  let maxT = agentCursor.t;
   for (const row of payload.rows || []) {
     if (!row || !Number.isFinite(row.t) || !Array.isArray(row.util)) continue;
-    if (row.t <= lastT) {
-      agentCursor = { seq: Math.max(agentCursor.seq, row.seq || 0), t: Math.max(agentCursor.t, row.t) };
-      continue;
-    }
-    const clean = {
+    maxSeq = Math.max(maxSeq, row.seq || 0);
+    maxT = Math.max(maxT, row.t);
+    incoming.push({
       t: row.t,
       util: row.util,
       mem: row.mem || [],
       temp: row.temp || [],
       taskMem: row.taskMem || [],
-    };
-    historyStore.append(clean);
-    if (gen !== generation) return added;
-    // Capture the file before the await: a switch during the write must not redirect this row.
-    await historyStore.persist(clean, file);
-    lastT = row.t;
-    agentCursor = { seq: row.seq || agentCursor.seq, t: row.t };
-    added += 1;
+    });
   }
+  if (!incoming.length) {
+    agentCursor = { seq: maxSeq, t: maxT };
+    return 0;
+  }
+
+  const lastT = historyStore.lastT();
+  let added = 0;
+  if (incoming[0].t > lastT) {
+    // The common path: rows only move forward, so append and persist each one.
+    let last = lastT;
+    for (const clean of incoming) {
+      if (clean.t <= last) continue;
+      historyStore.append(clean);
+      if (gen !== generation) return added;
+      await historyStore.persist(clean, file);
+      last = clean.t;
+      added += 1;
+    }
+  } else {
+    // A backlog from while the client was closed: merge it by timestamp. It is
+    // older than the newest local sample, which is exactly what the old append
+    // path used to drop.
+    added = historyStore.mergeInMemory(incoming);
+    if (gen !== generation) return added;
+    await historyStore.writeAll(file);
+  }
+  agentCursor = { seq: maxSeq, t: maxT };
   if (added) historyStore.trim(Date.now());
   return added;
 }
@@ -1068,6 +1088,30 @@ async function sampleViaAgent(gen) {
     agentRuntime.versionStale = Boolean(update.stale);
   }
 
+  if (!agentRuntime.backfillChecked) {
+    const gap = historyStore.lastT()
+      ? historyStore.largestGap(Math.max(60000, 5 * pollMs))
+      : { from: 0, to: Date.now(), ms: Infinity };
+    if (!gap) {
+      agentRuntime.backfillChecked = true;
+    } else {
+      try {
+        const probe = await agentClient.sync(runRemote, { after: 0, limit: 1 });
+        if (gen !== generation) return;
+        const oldest = Number(probe.oldest_t) || 0;
+        const latest = Number(probe.latest_t) || 0;
+        agentRuntime.backfillChecked = true;
+        // Only fetch when the agent has rows inside the hole; otherwise every
+        // launch would re-read a gap neither side can fill.
+        if (oldest && latest && oldest < gap.to && latest > gap.from) {
+          agentCursor = { seq: 0, t: gap.from };
+        }
+      } catch {
+        // Retry on the next sample; the agent may still be reconnecting.
+      }
+    }
+  }
+
   let payload = null;
   for (let page = 0; page < 20; page += 1) {
     const options = agentCursor.seq
@@ -1077,8 +1121,9 @@ async function sampleViaAgent(gen) {
         : { after: 0 };
     payload = await agentClient.sync(runRemote, options);
     if (Number.isFinite(payload.latest_seq) && payload.latest_seq < agentCursor.seq) {
-      // The agent database was rebuilt or reinstalled: restart from the last local timestamp.
-      agentCursor = { seq: 0, t: historyStore.lastT() };
+      // The agent database was rebuilt: refetch everything it still retains and
+      // merge it with the local history instead of skipping the overlap.
+      agentCursor = { seq: 0, t: historyStore.oldestT() ? historyStore.oldestT() - 1 : 0 };
       continue;
     }
     await ingestAgentRows(gen, payload);
@@ -1093,10 +1138,15 @@ async function sampleViaAgent(gen) {
   if (lastSample && Date.now() - lastSample > Math.max(3 * interval, 15000)) {
     if (Date.now() > (agentRuntime.restartAt || 0)) {
       agentRuntime.restartAt = Date.now() + 60000;
-      // A stopped unit is an explicit choice (disable or purge on another client).
-      // Only a unit systemd still considers active is worth restarting.
-      const state = await agentClient.isActive(runRemote).catch(() => '');
-      if (state === 'active') void agentClient.restart(runRemote).catch(() => {});
+      // An enabled but stopped unit (session ended, crash, reboot) should come
+      // back on its own. A disabled one was an explicit choice, so leave it.
+      const enabled = await agentClient.isEnabled(runRemote).catch(() => '');
+      if (enabled === 'enabled') {
+        void agentClient.restart(runRemote).catch(() => {});
+      } else if (!enabled) {
+        const active = await agentClient.isActive(runRemote).catch(() => '');
+        if (active === 'active') void agentClient.restart(runRemote).catch(() => {});
+      }
     }
     throw new Error('离线监控采样已停止');
   }
@@ -1235,7 +1285,8 @@ async function enableAgent(input = {}) {
   };
   rememberAgentWatch(notifier.view().watch);
   if (!agentCursor.seq && !agentCursor.t) {
-    agentCursor = { seq: 0, t: historyStore.lastT() };
+    // Start from the oldest local sample so the agent's backlog can be merged.
+    agentCursor = { seq: 0, t: historyStore.oldestT() ? historyStore.oldestT() - 1 : 0 };
   }
   try {
     await pushAgentConfig({

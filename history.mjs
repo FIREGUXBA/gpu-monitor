@@ -40,6 +40,61 @@ export function createHistoryStore({ dataDir, pollMs = 2000, retainMs = 86400000
     history.t.push(row.t);
   }
 
+  function rowAt(index) {
+    return {
+      t: history.t[index],
+      util: history.util.map((series) => series[index]),
+      mem: history.mem.map((series) => series[index]),
+      temp: history.temp.map((series) => series[index]),
+      taskMem: history.taskMem.map((series) => series[index]),
+    };
+  }
+
+  function oldestT() {
+    return history.t.length ? history.t[0] : 0;
+  }
+
+  function largestGap(minMs = 0) {
+    let best = null;
+    for (let i = 1; i < history.t.length; i++) {
+      const ms = history.t[i] - history.t[i - 1];
+      if (ms > minMs && (!best || ms > best.ms)) best = { from: history.t[i - 1], to: history.t[i], ms };
+    }
+    return best;
+  }
+
+  // Merge rows that may be older than the newest local sample. append() only
+  // accepts increasing timestamps, so a backlog must rebuild the sorted union.
+  function mergeInMemory(rows) {
+    const byT = new Map();
+    for (let i = 0; i < history.t.length; i++) byT.set(history.t[i], rowAt(i));
+    let added = 0;
+    for (const row of rows) {
+      if (!row || !Number.isFinite(row.t)) continue;
+      if (!byT.has(row.t)) added++;
+      byT.set(row.t, row);
+    }
+    const cutoff = Date.now() - retainMs;
+    const sorted = [...byT.values()].filter((row) => row.t >= cutoff).sort((a, b) => a.t - b.t);
+    clear();
+    for (const row of sorted) append(row);
+    return added;
+  }
+
+  async function writeAll(target = file) {
+    // Snapshot synchronously: a target switch must not change the rows mid-write.
+    const body = history.t.map((_, index) => JSON.stringify(rowAt(index))).join('\n');
+    await exclusive(async () => {
+      try {
+        await mkdir(dataDir, { recursive: true });
+        const tmp = target + '.tmp';
+        await writeFile(tmp, body ? body + '\n' : '');
+        await rename(tmp, target);
+        appendCount = 0;
+      } catch {}
+    });
+  }
+
   function trim(now) {
     let drop = 0;
     while (history.t[drop] < now - retainMs) drop++;
@@ -169,6 +224,10 @@ export function createHistoryStore({ dataDir, pollMs = 2000, retainMs = 86400000
     trim,
     use,
     persist,
+    mergeInMemory,
+    writeAll,
+    oldestT,
+    largestGap,
     setPollMs(ms) {
       stepMs = ms;
       history.step = ms;

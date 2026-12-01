@@ -115,6 +115,15 @@ export async function isActive(run) {
   }
 }
 
+export async function isEnabled(run) {
+  try {
+    const out = await run(`systemctl --user is-enabled ${UNIT_NAME} 2>/dev/null || true`);
+    return String(out).trim();
+  } catch {
+    return '';
+  }
+}
+
 export async function ensureVersion(run) {
   const want = await localHash();
   const have = await remoteHash(run);
@@ -126,8 +135,10 @@ export async function ensureVersion(run) {
     return { uploaded: false, stale: true, hash: have, version: remote };
   }
   await upload(run);
-  // Do not resurrect a unit another client disabled on purpose.
-  if ((await isActive(run)) === 'active') {
+  // Recover a unit that should be running, but never resurrect one another
+  // client disabled on purpose.
+  const enabled = await isEnabled(run);
+  if (enabled === 'enabled' || (enabled === '' && (await isActive(run)) === 'active')) {
     await run(`systemctl --user restart ${UNIT_NAME} || true`);
   }
   return { uploaded: true, hash: want, version: AGENT_VERSION };

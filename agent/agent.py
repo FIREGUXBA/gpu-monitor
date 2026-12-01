@@ -1276,6 +1276,7 @@ def cmd_sync(args):
             "rows": rows,
             "oldest_seq": oldest_seq,
             "latest_seq": latest_seq,
+            "oldest_t": oldest[1] if oldest else 0,
             "latest_t": latest_t,
             "gap": gap,
             "snapshot": snapshot,
